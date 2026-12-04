@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'obd_v08.dart' as v08;
+import 'trip_totals.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -106,8 +106,26 @@ class FordApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Ford Diagnostic Pro', debugShowCheckedModeBanner: false,
-    theme: ThemeData(useMaterial3: true, brightness: Brightness.dark,
-      colorSchemeSeed: const Color(0xFF4BA3FF), scaffoldBackgroundColor: const Color(0xFF101A2A)),
+    theme: ThemeData(
+      useMaterial3: true,
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: const Color(0xFF46D6D0),
+        brightness: Brightness.dark,
+        surface: const Color(0xFF101B26),
+      ),
+      scaffoldBackgroundColor: const Color(0xFF0A121B),
+      appBarTheme: const AppBarTheme(
+        backgroundColor: Color(0xFF0A121B),
+        scrolledUnderElevation: 0,
+        titleTextStyle: TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.w700),
+      ),
+      navigationBarTheme: const NavigationBarThemeData(
+        backgroundColor: Color(0xFF101B26),
+        indicatorColor: Color(0xFF234B52),
+        height: 68,
+        labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
+      ),
+    ),
     home: const Dashboard(),
   );
 }
@@ -123,6 +141,16 @@ class _DashboardState extends State<Dashboard> {
   final values = <String, String>{};
   final history = <String>[];
   final supported = <String>{};
+  final faultHistory = <String>[];
+  late final Future<void> faultHistoryLoaded;
+  String faultSearch = '';
+  int faultHistoryLimit = 30;
+  final obdReadings = <String, String>{};
+  bool readingAllData = false;
+  bool readingFordModules = false;
+  final fordModuleResults = <String, String>{};
+  final fordModuleCodes = <String, List<v08.DiagnosticCode>>{};
+  String allDataProgress = '';
   String adapterInfo = 'Não identificado';
   String protocolInfo = 'Não identificado';
   String vin = 'Não consultado';
@@ -133,6 +161,10 @@ class _DashboardState extends State<Dashboard> {
   DateTime? lastTripSample;
   double tripKm = 0;
   double estimatedLiters = 0;
+  final tripDays = <String, TripTotals>{};
+  late final Future<SharedPreferences> tripPreferences;
+  double? fuelPrice;
+  int statsPeriod = 0;
   double? fuelPercent;
   double? currentLph;
   double? currentKml;
@@ -158,7 +190,9 @@ class _DashboardState extends State<Dashboard> {
   @override
   void initState() {
     super.initState();
+    tripPreferences = loadTripPreferences();
     loadHistory();
+    faultHistoryLoaded = loadFaultHistory();
     loadPanelPreferences();
     loadLayoutPreferences();
   }
@@ -227,6 +261,23 @@ class _DashboardState extends State<Dashboard> {
     if (mounted) setState(() => history.addAll(prefs.getStringList('diagnostic_history') ?? []));
   }
 
+  Future<void> loadFaultHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    final entries = prefs.getStringList('fault_history') ?? [];
+    if (mounted) setState(() => faultHistory.addAll(entries));
+  }
+
+  Future<void> recordFault(String label, List<v08.DiagnosticCode> entries, String response) async {
+    await faultHistoryLoaded;
+    final details = entries.isEmpty ? 'Nenhum código retornado' :
+      entries.map((entry) => '${entry.code} • ${entry.status} • ${entry.description}').join('\n');
+    faultHistory.insert(0, '${DateTime.now().toLocal()} | $label\n$details\n\nResposta da central:\n${response.trim()}');
+    if (faultHistory.length > 1000) faultHistory.removeRange(1000, faultHistory.length);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('fault_history', faultHistory);
+    if (mounted) setState(() {});
+  }
+
   Future<void> record(String event) async {
     final entry = '${DateTime.now().toIso8601String()} | $event';
     history.insert(0, entry);
@@ -242,21 +293,160 @@ class _DashboardState extends State<Dashboard> {
     try {
       adapterInfo = (await obd.command('ATI')).trim();
       protocolInfo = (await obd.command('ATDP')).trim();
-      supported.clear();
-      for (final base in [0, 32, 64, 96, 128, 160, 192, 224]) {
-        final pid = base.toRadixString(16).padLeft(2, '0').toUpperCase();
-        final data = obdData(await obd.command('01$pid'), '41', pid);
-        if (data == null || data.length < 8) break;
-        final mask = int.tryParse(data.substring(0, 8), radix: 16);
-        if (mask == null) break;
-        for (var i = 0; i < 32; i++) {
-          if ((mask & (1 << (31 - i))) != 0) supported.add((base + i + 1).toRadixString(16).padLeft(2, '0').toUpperCase());
-        }
-        if ((mask & 1) == 0) break;
-      }
+      final ids = await discoverObdIds(1);
+      supported
+        ..clear()
+        ..addAll(ids);
       await record('Descoberta: ${supported.length} PIDs anunciados; adaptador $adapterInfo; protocolo $protocolInfo');
     } catch (e) { report(e); }
     finally { if (mounted) setState(() => discovering = false); }
+  }
+
+  Future<List<String>> discoverObdIds(int mode) async {
+    final ids = <String>[];
+    for (var base = 0; base <= 224; base += 32) {
+      final command = '${v08.obdHex(mode)}${v08.obdHex(base)}${mode == 2 ? '00' : ''}';
+      final response = await obd.command(command);
+      final group = v08.decodeSupportedIds(response, mode, base);
+      final next = v08.obdHex(base + 32);
+      ids.addAll(group.where((id) => id != next));
+      if (!group.contains(next)) break;
+    }
+    return ids;
+  }
+
+  Future<void> readAllObdData() async {
+    if (!connected || busy || discovering) return;
+    timer?.cancel();
+    lastTripSample = null;
+    setState(() {
+      busy = true;
+      readingAllData = true;
+      allDataProgress = 'Aguardando leitura dos sensores…';
+      obdReadings.clear();
+    });
+    try {
+      final deadline = DateTime.now().add(const Duration(seconds: 15));
+      while (polling && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      if (polling) throw StateError('Sensores ocupados. Tente novamente.');
+      const modes = {1: 'Dados atuais', 2: 'Dados congelados', 6: 'Monitores', 9: 'Dados do veículo'};
+      for (final mode in modes.entries) {
+        if (!mounted || !connected) return;
+        setState(() => allDataProgress = '${mode.value}: descobrindo itens…');
+        final ids = await discoverObdIds(mode.key);
+        if (!mounted || !connected) return;
+        if (mode.key == 1 && ids.isNotEmpty) {
+          supported
+            ..clear()
+            ..addAll(ids);
+        }
+        if (ids.isEmpty) {
+          setState(() => obdReadings[mode.value] = 'Nenhum item anunciado pela central.');
+        }
+        for (final id in ids) {
+          if (!mounted || !connected) return;
+          final command = '${v08.obdHex(mode.key)}$id${mode.key == 2 ? '00' : ''}';
+          setState(() => allDataProgress = '${mode.value}: $command');
+          final response = (await obd.command(command)).trim();
+          if (!mounted || !connected) return;
+          final decoded = mode.key == 1 ? v08.describeLiveReading(id, response) : null;
+          final name = mode.key <= 2 ? v08.obdReadingNames[id] : null;
+          setState(() => obdReadings['${mode.value} • $command${name == null ? '' : ' • $name'}'] =
+            [if (decoded != null) decoded, response.isEmpty ? 'Sem resposta' : response].join('\n'));
+        }
+      }
+      if (mounted) setState(() => allDataProgress = 'Consulta concluída.');
+    } catch (e) {
+      if (mounted) setState(() => allDataProgress = 'Consulta interrompida: $e');
+    } finally {
+      if (mounted) {
+        setState(() { busy = false; readingAllData = false; });
+        if (connected) timer = Timer.periodic(const Duration(seconds: 3), (_) => poll());
+      }
+    }
+  }
+
+  Future<void> setElmOption(String command) async {
+    final response = await obd.command(command);
+    if (!response.toUpperCase().split(RegExp(r'[\r\n>]+')).any((line) => line.trim() == 'OK')) {
+      throw StateError('O ELM327 rejeitou $command: ${response.trim()}');
+    }
+  }
+
+  Future<void> readFordModules() async {
+    if (!connected || busy || discovering) return;
+    timer?.cancel();
+    lastTripSample = null;
+    setState(() {
+      busy = true;
+      readingFordModules = true;
+      fordModuleResults.clear();
+      fordModuleCodes.clear();
+      status = 'Consultando motor e PowerShift…';
+    });
+    var restoreAdapter = false;
+    try {
+      final deadline = DateTime.now().add(const Duration(seconds: 15));
+      while (polling && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      if (!mounted || !connected) return;
+      if (polling) throw StateError('Sensores ocupados. Tente novamente.');
+      final protocol = (await obd.command('ATDPN')).trim().toUpperCase();
+      if (protocol != '6' && protocol != 'A6') {
+        throw StateError('A leitura Ford requer o protocolo CAN de 11 bits a 500 kbit/s. Protocolo ativo: $protocol.');
+      }
+      if (!mounted || !connected) return;
+      restoreAdapter = true;
+      for (final command in ['ATH1', 'ATS1', 'ATCAF1', 'ATCFC1']) {
+        await setElmOption(command);
+      }
+
+      const modules = [
+        ('TCM PowerShift', '7E1', '7E9'),
+        ('PCM Motor', '7E0', '7E8'),
+      ];
+      for (final (module, requestId, responseId) in modules) {
+        if (!mounted || !connected) return;
+        setState(() => fordModuleResults[module] = 'Consultando…');
+        try {
+          await setElmOption('ATCRA$responseId');
+          await setElmOption('ATSH$requestId');
+          final raw = await obd.command('1902FF');
+          final entries = v08.parseFordDtcResponse(raw, responseId, module);
+          if (!mounted) return;
+          setState(() {
+            fordModuleCodes[module] = entries;
+            fordModuleResults[module] = entries.isEmpty
+                ? 'Módulo respondeu. Nenhuma falha retornada.'
+                : '${entries.length} código(s) retornado(s).';
+          });
+          await recordFault(module, entries, raw);
+        } catch (e) {
+          if (mounted) setState(() => fordModuleResults[module] = '$e');
+        }
+      }
+      if (mounted) setState(() => status = 'Consulta dos módulos concluída.');
+    } catch (e) {
+      report(e);
+    } finally {
+      if (restoreAdapter && mounted && connected) {
+        try {
+          // Restaura cabeçalho, filtro e protocolo para a leitura OBD-II genérica.
+          await obd.initialize();
+        } catch (e) {
+          if (mounted) setState(() => connected = false);
+          report(e);
+          try { await obd.disconnect(); } catch (_) {}
+        }
+      }
+      if (mounted) {
+        setState(() { busy = false; readingFordModules = false; });
+        if (connected) timer = Timer.periodic(const Duration(seconds: 3), (_) => poll());
+      }
+    }
   }
 
   Future<void> readVin() async {
@@ -279,6 +469,7 @@ class _DashboardState extends State<Dashboard> {
   Future<void> readDiagnosticMode(String mode, String label) async {
     if (!connected || busy || discovering) return;
     timer?.cancel();
+    lastTripSample = null;
     setState(() {
       busy = true;
       readingDiagnosticCodes = true;
@@ -293,18 +484,8 @@ class _DashboardState extends State<Dashboard> {
       if (polling) throw StateError('Sensores ocupados; tente novamente.');
       if (mounted) setState(() => diagnosticProgress = 'Analisando respostas da central...');
       final response = await obd.command(mode);
-      await record('Consulta $label (modo $mode) | bruto: ${response.trim()}');
-      final upper = response.toUpperCase();
-      if (upper.trim().isEmpty || upper.contains('ERROR') ||
-          upper.contains('STOPPED') || upper.contains('UNABLE TO CONNECT') ||
-          upper.contains('NO DATA') || upper.trim() == '?') {
-        throw StateError('Resposta inválida para $label: ${response.trim()}');
-      }
-      final marker = {'03': '43', '07': '47', '0A': '4A'}[mode]!;
-      if (!upper.replaceAll(RegExp(r'[^0-9A-F]'), '').contains(marker)) {
-        throw StateError('Resposta não reconhecida para $label: ${response.trim()}');
-      }
       final parsed = v08.parseDtcResponse(response, mode);
+      await recordFault('$label ($mode)', parsed, response);
       final category = {'03': 'Confirmado', '07': 'Pendente', '0A': 'Permanente'}[mode]!;
       if (!mounted) return;
       setState(() {
@@ -319,8 +500,9 @@ class _DashboardState extends State<Dashboard> {
     } catch (e) { report(e); }
     finally {
       if (mounted) setState(() { busy = false; readingDiagnosticCodes = false; diagnosticProgress = ''; });
-      if (connected) {
+      if (mounted && connected) {
         timer?.cancel();
+        lastTripSample = null;
         timer = Timer.periodic(const Duration(seconds: 3), (_) => poll());
       }
     }
@@ -377,10 +559,11 @@ class _DashboardState extends State<Dashboard> {
       if (!mounted) return;
       setState(() { connected = true; status = 'Conectado'; });
       timer?.cancel();
+      lastTripSample = null;
       setState(() => busy = false);
       await discover();
       await poll();
-      timer = Timer.periodic(const Duration(seconds: 3), (_) => poll());
+      if (mounted && connected) timer = Timer.periodic(const Duration(seconds: 3), (_) => poll());
     } catch (e) {
       report(e is TimeoutException
           ? StateError('Tempo esgotado ao conectar ao ELM327. Verifique pareamento e ignição.')
@@ -390,18 +573,78 @@ class _DashboardState extends State<Dashboard> {
     }
     finally { if (mounted) setState(() { busy = false; connectingBluetooth = false; }); }
   }
+  static String tripDate(DateTime date) => date.toIso8601String().split('T').first;
+
+  Future<SharedPreferences> loadTripPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    fuelPrice = prefs.getDouble('trip_fuel_price');
+    final saved = prefs.getString('trip_days');
+    if (saved != null) {
+      final days = jsonDecode(saved) as Map<String, dynamic>;
+      tripDays.addAll(days.map((day, entry) => MapEntry(day,
+        TripTotals.fromJson(entry as Map<String, dynamic>))));
+    }
+    if (mounted) setState(() {});
+    return prefs;
+  }
+
+  Future<void> editFuelPrice() async {
+    final prefs = await tripPreferences;
+    if (!mounted) return;
+    var input = fuelPrice?.toStringAsFixed(2).replaceAll('.', ',') ?? '';
+    final form = GlobalKey<FormState>();
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Preço por litro'),
+        content: Form(
+          key: form,
+          child: TextFormField(
+            initialValue: input,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(prefixText: r'R$ ', hintText: '5,99'),
+            onChanged: (value) => input = value,
+            validator: (value) {
+              final text = (value ?? '').trim();
+              final price = double.tryParse(text.replaceAll(',', '.'));
+              return text.isEmpty || (price != null && price.isFinite && price > 0)
+                  ? null : 'Digite um preço maior que zero.';
+            },
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+          FilledButton(
+            onPressed: () {
+              if (form.currentState!.validate()) Navigator.pop(context, true);
+            },
+            child: const Text('Salvar'),
+          ),
+        ],
+      ),
+    );
+    if (saved != true || !mounted) return;
+    final price = double.tryParse(input.trim().replaceAll(',', '.'));
+    setState(() { fuelPrice = price; lastTripSample = null; });
+    if (price == null) {
+      await prefs.remove('trip_fuel_price');
+    } else {
+      await prefs.setDouble('trip_fuel_price', price);
+    }
+  }
+
   bool polling = false;
   Future<void> poll() async {
     if (!connected || polling || busy || discovering) return;
     polling = true;
     try {
+      List<int>? speedData;
       for (final pid in pids.keys.where((pid) => supported.contains(pid))) {
         final r = await obd.command('01$pid');
+        if (pid == '0D') speedData = v08.parsePidBytes(r, 0x0D, 1);
         if (mounted) setState(() => values[pid] = decodePid(pid, r));
       }
-      final now = DateTime.now();
-      final rawSpeed = values['0D'];
-      final speed = rawSpeed == null ? null : double.tryParse(rawSpeed.replaceAll(' km/h', ''));
+      final speed = speedData?.single.toDouble();
       final rawTemp = values['05'];
       final temp = rawTemp == null ? null : double.tryParse(rawTemp.replaceAll(' °C', ''));
       if (speed != null) {
@@ -414,99 +657,125 @@ class _DashboardState extends State<Dashboard> {
       }
       fuelPercent = supported.contains('2F')
           ? v08.fuelLevelPercent(await obd.command('012F')) : null;
-      if (supported.contains('10')) {
-        final maf = v08.mafGramsPerSecond(await obd.command('0110'));
-        currentLph = v08.fuelLitersPerHour(maf, fuelType);
-        currentKml = v08.instantaneousKmPerLiter(speed, currentLph);
-      } else {
-        currentLph = null;
-        currentKml = null;
+      double? litersPerHour;
+      if (supported.contains('5E')) {
+        final data = v08.parsePidBytes(await obd.command('015E'), 0x5E, 2);
+        if (data != null) litersPerHour = (data[0] * 256 + data[1]) / 20;
       }
-      if (lastTripSample != null && speed != null) {
-        final hours = now.difference(lastTripSample!).inMilliseconds / 3600000.0;
-        if (hours > 0 && hours < 0.02) {
-          tripKm += speed * hours;
-          if (currentLph != null) estimatedLiters += currentLph! * hours;
+      if (litersPerHour == null && supported.contains('10')) {
+        final maf = v08.mafGramsPerSecond(await obd.command('0110'));
+        litersPerHour = v08.fuelLitersPerHour(maf, fuelType);
+      }
+      currentLph = litersPerHour;
+      currentKml = v08.instantaneousKmPerLiter(speed, currentLph);
+      final prefs = await tripPreferences;
+      if (!mounted || !connected || busy) return;
+      final now = DateTime.now();
+      final previous = lastTripSample;
+      lastTripSample = speed == null ? null : now;
+      if (previous != null && speed != null) {
+        final seconds = now.difference(previous).inMilliseconds / 1000;
+        if (seconds > 0 && seconds <= 15) {
+          final midnight = DateTime(now.year, now.month, now.day);
+          final beforeMidnight = previous.isBefore(midnight)
+              ? midnight.difference(previous).inMilliseconds / 1000 : 0.0;
+          void addSample(DateTime day, double duration) {
+            final key = tripDate(day);
+            final sample = TripTotals.sample(duration, speed, litersPerHour, fuelPrice);
+            tripKm += sample.distance;
+            estimatedLiters += sample.liters;
+            tripDays[key] = (tripDays[key] ?? const TripTotals()) + sample;
+          }
+
+          if (beforeMidnight > 0) addSample(previous, beforeMidnight);
+          if (seconds > beforeMidnight) addSample(now, seconds - beforeMidnight);
+          await prefs.setString('trip_days', jsonEncode(tripDays));
         }
       }
-      lastTripSample = now;
       if (mounted) setState(() {});
       if (values.isNotEmpty) sessionReadings.add('${DateTime.now().toIso8601String()} ${jsonEncode(values)}');
       if (sessionReadings.length >= 20) { await record('Amostras sensores: ${jsonEncode(sessionReadings)}'); sessionReadings.clear(); }
-    } catch (e) { report(e); timer?.cancel(); if (mounted) setState(() => connected = false); }
+    } catch (e) { report(e); timer?.cancel(); lastTripSample = null; if (mounted) setState(() => connected = false); }
     finally { polling = false; }
   }
   Future<void> readCodes() => readDiagnosticMode('03', 'Falhas confirmadas');
   Future<void> clearGenericCodes() async {
     if (!connected || busy || discovering) return;
     timer?.cancel();
-    // Aguarda a leitura em andamento terminar antes de enviar comandos de escrita.
-    final deadline = DateTime.now().add(const Duration(seconds: 15));
-    while (polling && DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    }
-    if (polling) {
-      report(StateError('Comunicação ocupada. Aguarde e tente novamente.'));
-      if (connected) timer = Timer.periodic(const Duration(seconds: 3), (_) => poll());
-      return;
-    }
-    if (!mounted) return;
+    lastTripSample = null;
     setState(() => busy = true);
     try {
-      final rawSpeed = await obd.command('010D');
-      final data = obdData(rawSpeed, '41', '0D');
-      if (data == null || byteAt(data, 0) != 0) {
-        throw StateError('Limpeza bloqueada: velocidade zero não confirmada.');
+      final deadline = DateTime.now().add(const Duration(seconds: 15));
+      while (polling && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
       }
-      final rpmRaw = await obd.command('010C');
-      final rpmData = obdData(rpmRaw, '41', '0C');
-      final rpmA = rpmData == null ? null : byteAt(rpmData, 0);
-      final rpmB = rpmData == null ? null : byteAt(rpmData, 2);
-      if (rpmA == null || rpmB == null || rpmA * 256 + rpmB != 0) {
-        throw StateError('Limpeza bloqueada: motor desligado não confirmado pelo RPM.');
-      }
-      if (!mounted) return;
+      if (!mounted || !connected) return;
+      if (polling) throw StateError('Comunicação ocupada. Aguarde e tente novamente.');
+
       final approved = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Apagar falhas genéricas?'),
           content: const Text('O comando OBD-II 04 apaga falhas genéricas, dados congelados e monitores de prontidão. '
-            'Não corrige defeitos nem garante limpar o TCM. Faça somente com veículo parado, '
-            'ignição ligada e motor desligado quando indicado. Confirmar?'),
+            'Não corrige defeitos nem garante limpar o TCM. Mantenha o veículo parado, '
+            'com a ignição ligada e o motor desligado.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
             FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Confirmar limpeza')),
           ],
         ),
       );
-      if (approved != true) return;
-      final response = (await obd.command('04')).toUpperCase();
-      await record('Modo 04: ' + response);
-      if (!RegExp(r'(^|[^0-9A-F])44([^0-9A-F]|$)').hasMatch(response) &&
-          !RegExp(r'^44(?:00)*>?
-      final reread = await obd.command('03');
-      if (reread.trim().isEmpty || reread.toUpperCase().contains('ERROR') ||
-          reread.toUpperCase().contains('NO DATA')) {
-        throw StateError('Comando 04 confirmado, mas não foi possível verificar as falhas: $reread');
+      if (approved != true || !mounted || !connected) return;
+
+      final speed = v08.parsePidBytes(await obd.command('010D'), 0x0D, 1);
+      if (speed == null || speed.single != 0) {
+        throw StateError('Limpeza bloqueada: velocidade zero não confirmada.');
       }
-      final remaining = v08.parseDtcResponse(reread, '03');
-      if (mounted) setState(() {
-        allCodes.removeWhere((e) => e.status == 'Confirmado');
-        allCodes.addAll(remaining);
-        codes = remaining.map((e) => e.code).toList();
-        status = remaining.isEmpty ? 'Limpeza confirmada; sem DTC confirmado no modo 03'
-            : 'Limpeza confirmada; códigos ainda presentes: ' + remaining.length.toString();
+      final rpm = v08.parsePidBytes(await obd.command('010C'), 0x0C, 2);
+      if (rpm == null || rpm.any((byte) => byte != 0)) {
+        throw StateError('Limpeza bloqueada: motor desligado não confirmado pelo RPM.');
+      }
+      if (!mounted || !connected) return;
+
+      final response = await obd.command('04');
+      await record('Modo 04: $response');
+      if (!v08.confirmsDtcClear(response)) {
+        throw StateError('A ECU não confirmou a limpeza (resposta: ${response.trim()}).');
+      }
+      if (!mounted) return;
+      setState(() {
+        allCodes.clear();
+        codes.clear();
+        codeStatuses.clear();
+        status = 'Limpeza confirmada pela ECU. Verificando falhas confirmadas...';
       });
-      await record('Releitura 03: ' + reread);
+      try {
+        final reread = await obd.command('03');
+        final remaining = v08.parseDtcResponse(reread, '03');
+        await recordFault('Falhas confirmadas (03) após limpeza', remaining, reread);
+        if (!mounted) return;
+        setState(() {
+          allCodes.addAll(remaining);
+          codes = remaining.map((entry) => entry.code).toList();
+          for (final entry in remaining) { codeStatuses[entry.code] = entry.status; }
+          status = remaining.isEmpty ? 'Limpeza confirmada; sem DTC confirmado no modo 03'
+              : 'Limpeza confirmada; códigos ainda presentes: ${remaining.length}';
+        });
+      } catch (e) {
+        if (mounted) setState(() => status = 'Limpeza confirmada pela ECU. Falha na releitura: $e');
+      }
     } catch (e) { report(e); }
     finally {
-      if (mounted) setState(() => busy = false);
-      if (connected) timer = Timer.periodic(const Duration(seconds: 3), (_) => poll());
+      if (mounted) {
+        setState(() => busy = false);
+        if (connected) timer = Timer.periodic(const Duration(seconds: 3), (_) => poll());
+      }
     }
   }
 
   Future<void> disconnect() async {
     timer?.cancel();
+    lastTripSample = null;
     if (sessionReadings.isNotEmpty) { await record('Amostras sensores: ${jsonEncode(sessionReadings)}'); sessionReadings.clear(); }
     await obd.disconnect();
     if (mounted) setState(() { connected = false; status = 'Desconectado'; });
@@ -514,19 +783,22 @@ class _DashboardState extends State<Dashboard> {
   @override void dispose() { timer?.cancel(); obd.disconnect(); super.dispose(); }
   Widget sectionTitle(String title, IconData icon) => Padding(
     padding: const EdgeInsets.only(top: 18, bottom: 8),
-    child: Row(children: [Icon(icon, color: const Color(0xFF38C7FF)),
+    child: Row(children: [Icon(icon, color: const Color(0xFF62DAD3)),
       const SizedBox(width: 9), Expanded(child: Text(title,
         style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)))]));
 
-  Widget panel({required Widget child}) => Container(
-    margin: const EdgeInsets.only(bottom: 10),
-    padding: const EdgeInsets.all(14),
-    decoration: BoxDecoration(
-      color: const Color(0xFF172840),
-      borderRadius: BorderRadius.circular(18),
-      border: Border.all(color: const Color(0xFF294764))),
-    child: child);
-
+  Widget panel({required Widget child}) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Material(
+      color: const Color(0xFF101B26),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: Color(0xFF243747)),
+      ),
+      child: Padding(padding: const EdgeInsets.all(14), child: child),
+    ),
+  );
 
   Widget get connectionPanel => panel(child: Column(
     crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -582,11 +854,11 @@ class _DashboardState extends State<Dashboard> {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFF14263E),
+        color: const Color(0xFF111E29),
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFF275078))),
+        border: Border.all(color: const Color(0xFF243747))),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Icon(icon, color: const Color(0xFF42CFFF), size: 26),
+        Icon(icon, color: const Color(0xFF62DAD3), size: 26),
         const SizedBox(height: 12),
         Text(available ? raw : '—', maxLines: 1,
           style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
@@ -675,48 +947,47 @@ class _DashboardState extends State<Dashboard> {
   );
 
   Widget get overview => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft, end: Alignment.bottomRight,
-          colors: [Color(0xFF1266A8), Color(0xFF102844), Color(0xFF0D1829)]),
-        border: Border.all(color: const Color(0xFF3179A6)),
+    ClipRRect(
+      borderRadius: BorderRadius.circular(22),
+      child: ColoredBox(
+        color: const Color(0xFF121F2C),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (showVehicleBanner)
+            AspectRatio(
+              aspectRatio: 2,
+              child: Image.asset(
+                'assets/images/fiesta_service_studio.jpg',
+                width: double.infinity,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => Image.asset(
+                  'assets/images/ford_diagnostic_banner.png', fit: BoxFit.cover,
+                ),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('New Fiesta SE 1.6',
+                style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+              const Text('2013/2014 · PowerShift DPS6',
+                style: TextStyle(color: Color(0xFFB6C7D5))),
+              const SizedBox(height: 12),
+              if (connected)
+                const Row(children: [
+                  Icon(Icons.bluetooth_connected, color: Color(0xFF62DAD3), size: 18),
+                  SizedBox(width: 8),
+                  Flexible(child: Text('ELM327 conectado')),
+                ])
+              else
+                FilledButton.tonalIcon(
+                  onPressed: () => setState(() => selectedTab = 1),
+                  icon: const Icon(Icons.bluetooth),
+                  label: const Text('Conectar ELM327'),
+                ),
+            ]),
+          ),
+        ]),
       ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        if (showVehicleBanner)
-          ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(23)),
-            child: Image.asset('assets/images/ford_diagnostic_banner.png',
-              width: double.infinity, height: 172, fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const SizedBox(height: 100,
-                child: Center(child: Icon(Icons.directions_car, size: 65))))),
-        Padding(padding: const EdgeInsets.all(16), child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('SEU VEÍCULO', style: TextStyle(
-              color: Color(0xFF7DD6FF), letterSpacing: 2, fontSize: 11,
-              fontWeight: FontWeight.bold)),
-            const SizedBox(height: 4),
-            const Text('New Fiesta SE 1.6', style: TextStyle(
-              fontSize: 23, fontWeight: FontWeight.w900)),
-            const Text('2013/2014  •  PowerShift DPS6',
-              style: TextStyle(color: Colors.white70)),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(color: const Color(0xFF142F49),
-                borderRadius: BorderRadius.circular(12)),
-              child: Row(children: [
-                Icon(connected ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
-                  color: connected ? const Color(0xFF3AE3A4) : Colors.amber),
-                const SizedBox(width: 9),
-                Expanded(child: Text(connected
-                  ? 'ELM327 conectado • dados disponíveis'
-                  : 'ELM327 desconectado • conecte para ler dados',
-                  style: const TextStyle(fontSize: 12))),
-              ])),
-          ])),
-      ]),
     ),
     const SizedBox(height: 14),
     Row(children: [
@@ -728,20 +999,7 @@ class _DashboardState extends State<Dashboard> {
         label: Text(editingPanel ? 'Fechar' : 'Personalizar')),
     ]),
     if (editingPanel) panelEditor else sensorGrid,
-    const SizedBox(height: 8),
-    Row(children: [
-      Expanded(child: OutlinedButton.icon(
-        onPressed: () => setState(() => selectedTab = 1),
-        icon: const Icon(Icons.bluetooth), label: const Text('Conectar'))),
-      const SizedBox(width: 8),
-      Expanded(child: FilledButton.icon(
-        onPressed: () => setState(() => selectedTab = 2),
-        icon: const Icon(Icons.car_repair), label: const Text('Diagnóstico'))),
-    ]),
-    const SizedBox(height: 10),
-    const Text('Indicadores exibem somente leituras reais do adaptador OBD2. '
-      'Sem conexão, os valores ficam vazios.',
-      style: TextStyle(fontSize: 12, color: Colors.white60)),
+    const SizedBox(height: 14),
   ]);
 
   Widget get settingsView => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -788,7 +1046,40 @@ class _DashboardState extends State<Dashboard> {
   ]);
 
   Widget get diagnostics => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    sectionTitle('Diagnóstico do motor', Icons.car_repair),
+    sectionTitle('Falhas do PowerShift e do motor', Icons.car_repair),
+    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      FilledButton.icon(
+        onPressed: connected && !busy && !discovering ? readFordModules : null,
+        icon: const Icon(Icons.manage_search),
+        label: const Text('Ler falhas do TCM e do PCM'),
+      ),
+      if (!connected) const Padding(
+        padding: EdgeInsets.only(top: 8),
+        child: Text('Conecte o ELM327 para consultar o câmbio e o motor.'),
+      ),
+      if (readingFordModules) const LinearProgressIndicator(),
+      if (fordModuleResults.isEmpty && status.startsWith('Erro na comunicação:')) Text(status),
+      for (final result in fordModuleResults.entries) ...[
+        const Divider(),
+        Text(result.key, style: const TextStyle(fontWeight: FontWeight.bold)),
+        Text(result.value),
+        for (final entry in fordModuleCodes[result.key] ?? const <v08.DiagnosticCode>[])
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(entry.code),
+            subtitle: Text('${entry.description}\n${entry.status}'),
+            trailing: IconButton(
+              tooltip: 'Pesquisar no Google',
+              icon: const Icon(Icons.open_in_new),
+              onPressed: () async {
+                final opened = await launchUrl(Uri.parse(entry.googleUrl), mode: LaunchMode.externalApplication);
+                if (!opened) report('Não foi possível abrir o navegador.');
+              },
+            ),
+          ),
+      ],
+    ])),
+    sectionTitle('Falhas OBD-II genéricas', Icons.fact_check_outlined),
     panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       FilledButton.icon(
         onPressed: connected && !busy && !polling && !discovering ? readCodes : null,
@@ -859,19 +1150,26 @@ class _DashboardState extends State<Dashboard> {
         label: const Text('Apagar falhas genéricas (04)'),
       ),
       const SizedBox(height: 8),
-      const Text('Códigos 03, 07 e 0A exibidos e armazenados. Acesso aprimorado ao TCM ainda não disponível.',
+      const Text('Códigos genéricos 03, 07 e 0A exibidos e armazenados.',
         style: TextStyle(color: Colors.white60, fontSize: 12)),
     ])),
-    sectionTitle('PowerShift DPS6 / TCM', Icons.settings),
-    panel(child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('Monitoramento avançado Ford — em desenvolvimento',
-        style: TextStyle(fontWeight: FontWeight.bold, color: Colors.amberAccent)),
-      SizedBox(height: 8),
-      Text('Leitura específica de TCM, temperatura da transmissão, '
-        'atuadores, adaptações e procedimentos de aprendizagem ainda NÃO estão disponíveis.'),
-      SizedBox(height: 8),
-      Text('Não execute comandos de programação ou testes ativos com adaptador não validado.',
-        style: TextStyle(color: Colors.white70)),
+    sectionTitle('Dados OBD-II da central', Icons.sensors),
+    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      OutlinedButton.icon(
+        onPressed: connected && !busy && !discovering ? readAllObdData : null,
+        icon: const Icon(Icons.list_alt),
+        label: const Text('Ler todos os dados disponíveis'),
+      ),
+      if (!connected) const Text('Conecte o ELM327 para consultar os dados.'),
+      if (readingAllData) const LinearProgressIndicator(),
+      if (allDataProgress.isNotEmpty) Text(allDataProgress),
+      for (final reading in obdReadings.entries)
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: Text(reading.key),
+          subtitle: Text(reading.value.split('\n').first, maxLines: 2, overflow: TextOverflow.ellipsis),
+          children: [SelectableText(reading.value)],
+        ),
     ])),
     sectionTitle('Catálogo de módulos Ford', Icons.memory),
     panel(child: Column(children: [
@@ -886,547 +1184,52 @@ class _DashboardState extends State<Dashboard> {
     ])),
   ]);
 
-  Widget get historyView => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    sectionTitle('Histórico local', Icons.history),
-    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      OutlinedButton.icon(
-        onPressed: exportPdf,
-        icon: const Icon(Icons.picture_as_pdf),
-        label: const Text('Exportar relatório PDF')),
-      const SizedBox(height: 8),
-      OutlinedButton.icon(
-        onPressed: history.isEmpty ? null : copyHistory,
-        icon: const Icon(Icons.copy_all),
-        label: const Text('Copiar histórico para exportar')),
-      const SizedBox(height: 8),
-      Text('${history.length} registros armazenados neste aparelho'),
-      const SizedBox(height: 8),
-      if (history.isEmpty)
-        const Text('Nenhuma consulta registrada ainda.')
-      else
-        ...history.take(100).map((h) => ExpansionTile(
-          tilePadding: EdgeInsets.zero,
-          title: Text(h.length > 100 ? '${h.substring(0, 100)}…' : h),
-          children: [SelectableText(h)])),
-    ])),
-    const SizedBox(height: 12),
-    const Text('Exportação: copie o histórico e cole em um arquivo de texto, '
-      'e-mail ou mensagem. Não há envio automático de dados.',
-      style: TextStyle(color: Colors.white60, fontSize: 12)),
-  ]);
-
-  Widget get tripStats => panel(child: Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      const Text('Estatísticas da sessão', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-      Text('Distância: ' + tripKm.toStringAsFixed(2) + ' km'),
-      Text('Combustível (estimado): ' + estimatedLiters.toStringAsFixed(2) + ' L'),
-      Text('Consumo médio: ' + (estimatedLiters > 0 ? (tripKm / estimatedLiters).toStringAsFixed(1) + ' km/L' : 'Indisponível')),
-      Text('Consumo instantâneo: ' + (currentKml == null ? 'Indisponível' : currentKml!.toStringAsFixed(1) + ' km/L')),
-      Text('Nível de combustível: ' + (fuelPercent == null ? 'Indisponível' : fuelPercent!.toStringAsFixed(1) + ' %')),
-      DropdownButton<v08.FuelType>(
-        value: fuelType,
-        items: const [
-          DropdownMenuItem(value: v08.FuelType.gasoline, child: Text('Gasolina')),
-          DropdownMenuItem(value: v08.FuelType.ethanol, child: Text('Etanol')),
-        ],
-        onChanged: (value) { if (value != null) setState(() { fuelType = value; currentLph = null; currentKml = null; lastTripSample = null; }); },
-      ),
-      const Text('Consumo estimado pelo MAF, não calibrado para misturas flex ou enriquecimento.',
-        style: TextStyle(fontSize: 12, color: Colors.amberAccent)),
-      const SizedBox(height: 12),
-      const Text('Velocidade • últimas 60 leituras'),
-      SizedBox(height: 100, child: CustomPaint(
-        painter: _V08LinePainter(speedSamples), child: const SizedBox.expand())),
-      const SizedBox(height: 8),
-      const Text('Temperatura do motor • últimas 60 leituras'),
-      SizedBox(height: 100, child: CustomPaint(
-        painter: _V08LinePainter(temperatureSamples), child: const SizedBox.expand())),
-    ],
-  ));
-
-  Widget get v08Artwork => panel(child: Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      const Text('Identidade visual V0.8', style: TextStyle(fontWeight: FontWeight.bold)),
-      const SizedBox(height: 8),
-      Center(child: SizedBox(
-        height: 170,
-        child: SvgPicture.asset(
-          'assets/design_v08/splash_preview.svg',
-          fit: BoxFit.contain,
-          placeholderBuilder: (_) => const Icon(Icons.directions_car, size: 70),
-        ),
-      )),
-      const Text('Arte vetorial de referência integrada ao aplicativo.',
-        style: TextStyle(fontSize: 12, color: Colors.white70)),
-    ],
-  ));
-
-  Widget get v08Shortcuts => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    sectionTitle('Acesso rápido • V0.8', Icons.grid_view_rounded),
-    LayoutBuilder(builder: (context, c) {
-      final w = (c.maxWidth - 12) / 2;
-      final items = <(String, IconData, int)>[
-        ('Conectar ELM327', Icons.bluetooth_connected, 1),
-        ('Códigos de falha', Icons.car_repair, 2),
-        ('Sensores em tempo real', Icons.monitor_heart, 0),
-        ('Módulos Ford', Icons.memory, 2),
-        ('Estatísticas de viagem', Icons.route, 0),
-        ('Histórico e relatórios', Icons.description_outlined, 3),
-      ];
-      return Wrap(spacing: 12, runSpacing: 12, children: [
-        for (final item in items) SizedBox(width: w, child: InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: () => setState(() => selectedTab = item.$3),
-          child: Container(
-            height: 116, padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: const Color(0xFF172840),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: const Color(0xFF295C8D))),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Icon(item.$2, color: const Color(0xFF42CFFF), size: 30),
-              const Spacer(),
-              Text(item.$1, maxLines: 2, style: const TextStyle(fontWeight: FontWeight.w600)),
-            ]),
-          ),
-        )),
-      ]);
-    }),
-    sectionTitle('Indicadores adicionais • V0.8', Icons.analytics_outlined),
-    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('Combustível: ' + (connected && fuelPercent != null ? fuelPercent!.toStringAsFixed(1) + ' %' : 'Indisponível')),
-      const SizedBox(height: 6),
-      Text('Distância percorrida: ' + (connected ? tripKm.toStringAsFixed(2) + ' km (estimada)' : 'Indisponível')),
-      const SizedBox(height: 6),
-      Text('Consumo instantâneo: ' + (connected && currentKml != null ? currentKml!.toStringAsFixed(1) + ' km/L (estimado)' : 'Indisponível')),
-      const SizedBox(height: 6),
-      const Text('Temperatura PowerShift: indisponível • PID do TCM não validado',
-        style: TextStyle(color: Colors.amberAccent)),
-    ])),
-  ]);
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Ford Diagnostic Pro'),
-      actions: [
-        Padding(padding: const EdgeInsets.only(right: 14),
-          child: Icon(connected ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
-            color: connected ? const Color(0xFF3AE3A4) : Colors.white54)),
-      ]),
-    body: ListView(
-      key: ValueKey('tela_$selectedTab'),
-      padding: const EdgeInsets.all(16),
-      children: [
-      if (selectedTab == 0) ...[overview, v08Shortcuts, tripStats, v08Artwork],
-      if (selectedTab == 1) connectionPanel,
-      if (selectedTab == 2) diagnostics,
-      if (selectedTab == 3) historyView,
-      if (selectedTab == 4) settingsView,
-      const SizedBox(height: 18),
-      const Text('V0.8 • DIAGNÓSTICO OBD-II GENÉRICO\n'
-        'Limpeza genérica 04 com confirmação; testes ativos, adaptações e programação bloqueados.',
-        textAlign: TextAlign.center,
-        style: TextStyle(color: Colors.white54, fontSize: 11)),
-    ]),
-    bottomNavigationBar: NavigationBar(
-      selectedIndex: selectedTab,
-      onDestinationSelected: (index) => setState(() => selectedTab = index),
-      destinations: const [
-        NavigationDestination(icon: Icon(Icons.dashboard_outlined), label: 'Painel'),
-        NavigationDestination(icon: Icon(Icons.bluetooth), label: 'Conexão'),
-        NavigationDestination(icon: Icon(Icons.car_repair), label: 'Diagnóstico'),
-        NavigationDestination(icon: Icon(Icons.history), label: 'Histórico'),
-        NavigationDestination(icon: Icon(Icons.tune), label: 'Ajustes'),
-      ]),
-  );
-}
-
-
-class _V08LinePainter extends CustomPainter {
-  final List<double> data;
-  _V08LinePainter(this.data);
-  @override void paint(Canvas canvas, Size size) {
-    if (data.length < 2) return;
-    final minVal = data.reduce(math.min);
-    final maxVal = data.reduce(math.max);
-    final range = math.max(1.0, maxVal - minVal);
-    final path = Path();
-    for (var i = 0; i < data.length; i++) {
-      final x = size.width * i / (data.length - 1);
-      final y = size.height - ((data[i] - minVal) / range * (size.height - 8)) - 4;
-      if (i == 0) { path.moveTo(x, y); } else { path.lineTo(x, y); }
-    }
-    canvas.drawPath(path, Paint()
-      ..color = const Color(0xFF42CFFF)
-      ..strokeWidth = 2.5
-      ..style = PaintingStyle.stroke);
-  }
-  @override bool shouldRepaint(covariant _V08LinePainter oldDelegate) => true;
-}
-).hasMatch(response.trim())) {
-        throw StateError('A ECU não confirmou a limpeza (resposta: $response).');
+  Widget get faultHistoryView {
+    final query = faultSearch.trim().toLowerCase();
+    final legacy = history.where((entry) {
+      final event = entry.split(' | ').skip(1).join(' | ');
+      return (event.startsWith('Consulta Falhas') && event.contains('| bruto:')) ||
+          event.startsWith('Releitura 03:');
+    });
+    final previous = legacy.map((entry) {
+      final marker = entry.indexOf(' | bruto:');
+      final reread = entry.indexOf(' | Releitura 03:');
+      final raw = marker >= 0 ? entry.substring(marker + ' | bruto:'.length)
+          : entry.substring(reread + ' | Releitura 03:'.length);
+      final title = marker >= 0 ? entry.substring(0, marker) : entry.substring(0, reread) + ' | Releitura 03';
+      final mode = RegExp(r'\(modo (03|07|0A)\)').firstMatch(title)?.group(1) ?? '03';
+      try {
+        final codes = v08.parseDtcResponse(raw, mode);
+        final summary = codes.map((code) => '${code.code} • ${code.status} • ${code.description}').join('\n');
+        return '$title\n${summary.isEmpty ? 'Nenhum código retornado' : summary}\n\nResposta da central:$raw';
+      } on FormatException {
+        return '$title\nResposta original:$raw';
       }
-      final reread = await obd.command('03');
-      final remaining = v08.parseDtcResponse(reread, '03');
-      if (mounted) setState(() {
-        allCodes.removeWhere((e) => e.status == 'Confirmado');
-        allCodes.addAll(remaining);
-        codes = remaining.map((e) => e.code).toList();
-        status = remaining.isEmpty ? 'Limpeza confirmada; sem DTC confirmado no modo 03'
-            : 'Limpeza confirmada; códigos ainda presentes: ' + remaining.length.toString();
-      });
-      await record('Releitura 03: ' + reread);
-    } catch (e) { report(e); }
-    finally {
-      if (mounted) setState(() => busy = false);
-      if (connected) timer = Timer.periodic(const Duration(seconds: 3), (_) => poll());
-    }
-  }
-
-  Future<void> disconnect() async {
-    timer?.cancel();
-    if (sessionReadings.isNotEmpty) { await record('Amostras sensores: ${jsonEncode(sessionReadings)}'); sessionReadings.clear(); }
-    await obd.disconnect();
-    if (mounted) setState(() { connected = false; status = 'Desconectado'; });
-  }
-  @override void dispose() { timer?.cancel(); obd.disconnect(); super.dispose(); }
-  Widget sectionTitle(String title, IconData icon) => Padding(
-    padding: const EdgeInsets.only(top: 18, bottom: 8),
-    child: Row(children: [Icon(icon, color: const Color(0xFF38C7FF)),
-      const SizedBox(width: 9), Expanded(child: Text(title,
-        style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)))]));
-
-  Widget panel({required Widget child}) => Container(
-    margin: const EdgeInsets.only(bottom: 10),
-    padding: const EdgeInsets.all(14),
-    decoration: BoxDecoration(
-      color: const Color(0xFF172840),
-      borderRadius: BorderRadius.circular(18),
-      border: Border.all(color: const Color(0xFF294764))),
-    child: child);
-
-
-  Widget get connectionPanel => panel(child: Column(
-    crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(children: [
-        Icon(connected ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
-          color: connected ? const Color(0xFF3AE3A4) : Colors.amber),
-        const SizedBox(width: 10),
-        Expanded(child: Text(status, maxLines: 4, overflow: TextOverflow.ellipsis)),
-      ]),
-      const SizedBox(height: 12),
-      Wrap(spacing: 8, runSpacing: 8, children: [
-        FilledButton.icon(onPressed: busy || discovering ? null : scan,
-          icon: const Icon(Icons.bluetooth_searching),
-          label: const Text('Dispositivos pareados')),
-        if (connected) OutlinedButton.icon(onPressed: busy ? null : disconnect,
-          icon: const Icon(Icons.link_off), label: const Text('Desconectar')),
-      ]),
-      if (!connected) ...devices.map((d) => ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: const Icon(Icons.settings_input_antenna),
-        title: Text(d['name'] ?? 'ELM327'),
-        subtitle: Text(d['address'] ?? ''),
-        onTap: busy || d['address'] == null ? null : () => connect(d['address']!),
-        trailing: const Icon(Icons.chevron_right))),
-      if (connected) ...[
-        const Divider(),
-        Text('Adaptador: $adapterInfo'),
-        Text('Protocolo: $protocolInfo'),
-        Text('PIDs anunciados: ${supported.length}'),
-        const SizedBox(height: 8),
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          OutlinedButton(onPressed: busy || polling || discovering ? null : discover,
-            child: const Text('Descobrir PIDs')),
-          OutlinedButton(onPressed: busy || polling || discovering ? null : readVin,
-            child: const Text('Consultar VIN bruto')),
-        ]),
-      ],
-      const SizedBox(height: 8),
-      const Text('Pareie o ELM327 nas configurações Bluetooth do Android antes de conectar. '
-        'A compatibilidade depende do adaptador e do veículo.',
-        style: TextStyle(color: Colors.white60, fontSize: 12)),
-    ]));
-
-  Widget sensorTile(String pid, IconData icon) {
-    final raw = values[pid];
-    final available = connected && raw != null && raw != 'Indisponível';
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF14263E),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFF275078))),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Icon(icon, color: const Color(0xFF42CFFF), size: 26),
-        const SizedBox(height: 12),
-        Text(available ? raw : '—', maxLines: 1,
-          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 4),
-        Text(pids[pid]!, style: const TextStyle(color: Colors.white70, fontSize: 12)),
-      ]));
-  }
-
-  IconData iconForPid(String pid) {
-    switch (pid) {
-      case '05': return Icons.thermostat;
-      case '0C': return Icons.speed;
-      case '42': return Icons.battery_charging_full;
-      case '0D': return Icons.route;
-      case '0F': return Icons.air;
-      default: return Icons.analytics;
-    }
-  }
-
-  Widget get sensorGrid => LayoutBuilder(builder: (context, constraints) {
-    final width = compactSensors ? constraints.maxWidth : (constraints.maxWidth - 12) / 2;
-    final visible = sensorOrder.where((pid) => !hiddenSensors.contains(pid));
-    return Wrap(spacing: 12, runSpacing: 12, children: [
-      for (final pid in visible)
-        SizedBox(width: width, child: sensorTile(pid, iconForPid(pid))),
-      if (visible.isEmpty)
-        const Text('Nenhum indicador selecionado. Use Personalizar painel.'),
-    ]);
-  });
-
-  Widget get panelEditor => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      sectionTitle('Personalizar painel', Icons.tune),
-      const Text('Arraste o ícone à direita para mudar a ordem. '
-        'Use as caixas para mostrar ou ocultar cada indicador.',
-        style: TextStyle(color: Colors.white70)),
-      const SizedBox(height: 12),
-      SizedBox(
-        height: sensorOrder.length * 72.0,
-        child: ReorderableListView.builder(
-          buildDefaultDragHandles: false,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: sensorOrder.length,
-          onReorderItem: moveSensor,
-          itemBuilder: (context, index) {
-            final pid = sensorOrder[index];
-            return Card(
-              key: ValueKey(pid),
-              child: ListTile(
-                leading: Checkbox(
-                  value: !hiddenSensors.contains(pid),
-                  onChanged: (value) {
-                    setState(() {
-                      if (value == true) {
-                        hiddenSensors.remove(pid);
-                      } else {
-                        hiddenSensors.add(pid);
-                      }
-                    });
-                    savePanelPreferences();
-                  },
-                ),
-                title: Text(pids[pid]!),
-                trailing: ReorderableDragStartListener(
-                  index: index,
-                  child: const Icon(Icons.drag_handle, size: 28),
-                ),
-              ),
-            );
-          },
+    });
+    final entries = [...faultHistory, ...previous]
+        .where((entry) => entry.toLowerCase().contains(query))
+        .toList();
+    return panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      TextField(
+        decoration: const InputDecoration(labelText: 'Buscar código, descrição ou data', prefixIcon: Icon(Icons.search)),
+        onChanged: (value) => setState(() { faultSearch = value; faultHistoryLimit = 30; }),
+      ),
+      if (entries.isEmpty) const Text('Nenhuma consulta de falhas encontrada.'),
+      for (final entry in entries.take(faultHistoryLimit))
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: Text(entry.split('\n').first.split(' | bruto:').first),
+          subtitle: entry.contains('\n') ? Text(entry.split('\n')[1]) : null,
+          children: [SelectableText(entry)],
         ),
-      ),
-      const SizedBox(height: 12),
-      Wrap(spacing: 8, runSpacing: 8, children: [
-        OutlinedButton.icon(
-          onPressed: resetPanel,
-          icon: const Icon(Icons.restart_alt),
-          label: const Text('Restaurar padrão')),
-        FilledButton.icon(
-          onPressed: () => setState(() => editingPanel = false),
-          icon: const Icon(Icons.check),
-          label: const Text('Concluir')),
-      ]),
-    ],
-  );
-
-  Widget get overview => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft, end: Alignment.bottomRight,
-          colors: [Color(0xFF1266A8), Color(0xFF102844), Color(0xFF0D1829)]),
-        border: Border.all(color: const Color(0xFF3179A6)),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        if (showVehicleBanner)
-          ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(23)),
-            child: Image.asset('assets/images/ford_diagnostic_banner.png',
-              width: double.infinity, height: 172, fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const SizedBox(height: 100,
-                child: Center(child: Icon(Icons.directions_car, size: 65))))),
-        Padding(padding: const EdgeInsets.all(16), child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('SEU VEÍCULO', style: TextStyle(
-              color: Color(0xFF7DD6FF), letterSpacing: 2, fontSize: 11,
-              fontWeight: FontWeight.bold)),
-            const SizedBox(height: 4),
-            const Text('New Fiesta SE 1.6', style: TextStyle(
-              fontSize: 23, fontWeight: FontWeight.w900)),
-            const Text('2013/2014  •  PowerShift DPS6',
-              style: TextStyle(color: Colors.white70)),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(color: const Color(0xFF142F49),
-                borderRadius: BorderRadius.circular(12)),
-              child: Row(children: [
-                Icon(connected ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
-                  color: connected ? const Color(0xFF3AE3A4) : Colors.amber),
-                const SizedBox(width: 9),
-                Expanded(child: Text(connected
-                  ? 'ELM327 conectado • dados disponíveis'
-                  : 'ELM327 desconectado • conecte para ler dados',
-                  style: const TextStyle(fontSize: 12))),
-              ])),
-          ])),
-      ]),
-    ),
-    const SizedBox(height: 14),
-    Row(children: [
-      const Expanded(child: Text('Painel de sensores',
-        style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold))),
-      TextButton.icon(
-        onPressed: () => setState(() => editingPanel = !editingPanel),
-        icon: Icon(editingPanel ? Icons.close : Icons.tune),
-        label: Text(editingPanel ? 'Fechar' : 'Personalizar')),
-    ]),
-    if (editingPanel) panelEditor else sensorGrid,
-    const SizedBox(height: 8),
-    Row(children: [
-      Expanded(child: OutlinedButton.icon(
-        onPressed: () => setState(() => selectedTab = 1),
-        icon: const Icon(Icons.bluetooth), label: const Text('Conectar'))),
-      const SizedBox(width: 8),
-      Expanded(child: FilledButton.icon(
-        onPressed: () => setState(() => selectedTab = 2),
-        icon: const Icon(Icons.car_repair), label: const Text('Diagnóstico'))),
-    ]),
-    const SizedBox(height: 10),
-    const Text('Indicadores exibem somente leituras reais do adaptador OBD2. '
-      'Sem conexão, os valores ficam vazios.',
-      style: TextStyle(fontSize: 12, color: Colors.white60)),
-  ]);
-
-  Widget get settingsView => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    sectionTitle('Aparência do aplicativo', Icons.palette_outlined),
-    panel(child: Column(children: [
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Exibir imagem do veículo'),
-        subtitle: const Text('Mostra a imagem no topo do painel'),
-        value: showVehicleBanner,
-        onChanged: (value) => updateLayout(banner: value)),
-      const Divider(),
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Indicadores em lista'),
-        subtitle: const Text('Um sensor por linha, em vez de duas colunas'),
-        value: compactSensors,
-        onChanged: (value) => updateLayout(compact: value)),
-      const Divider(),
-      ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: const Icon(Icons.drag_indicator),
-        title: const Text('Reorganizar indicadores'),
-        subtitle: const Text('Arrastar, ocultar ou restaurar os sensores'),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: () => setState(() {
-          selectedTab = 0;
-          editingPanel = true;
-        })),
-    ])),
-    sectionTitle('Sobre o diagnóstico', Icons.info_outline),
-    panel(child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('Ford Diagnostic Pro V0.8 • Em desenvolvimento',
-        style: TextStyle(fontWeight: FontWeight.bold)),
-      SizedBox(height: 8),
-      Text('Leitura OBD-II genérica e limpeza de falhas pelo modo 04, '
-        'com confirmação e verificações de segurança. Funções Ford aprimoradas, '
-        'TCM, adaptações e programação ainda não estão implementadas.'),
-      SizedBox(height: 8),
-      Text('Não utilize o aplicativo para decisões críticas de segurança '
-        'sem confirmar os resultados com equipamento de diagnóstico validado.',
-        style: TextStyle(color: Colors.amberAccent)),
-    ])),
-  ]);
-
-  Widget get diagnostics => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    sectionTitle('Diagnóstico do motor', Icons.car_repair),
-    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      FilledButton.icon(
-        onPressed: connected && !busy && !polling && !discovering ? readCodes : null,
-        icon: const Icon(Icons.manage_search), label: const Text('Ler falhas confirmadas (03)')),
-      const SizedBox(height: 12),
-      if (allCodes.isEmpty) const Text('Nenhum código exibido. Execute a leitura para consultar.'),
-      for (final entry in allCodes) ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: const Icon(Icons.warning_amber_rounded, color: Colors.amber),
-        title: Text(entry.code),
-        subtitle: Text('${entry.description} • ${entry.status} • Módulo OBD-II genérico'),
-        trailing: const Icon(Icons.copy),
-        onTap: () async {
-          await Clipboard.setData(ClipboardData(text: entry.googleUrl));
-          if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Link de pesquisa copiado')));
-        },
-      ),
-      const SizedBox(height: 12),
-      Wrap(spacing: 8, runSpacing: 8, children: [
-        OutlinedButton(
-          onPressed: connected && !busy && !polling && !discovering
-            ? () => readAdditionalCodes('07', 'Falhas pendentes') : null,
-          child: const Text('Pendentes (07)')),
-        OutlinedButton(
-          onPressed: connected && !busy && !polling && !discovering
-            ? () => readAdditionalCodes('0A', 'Falhas permanentes') : null,
-          child: const Text('Permanentes (0A)')),
-      ]),
-      const SizedBox(height: 8),
-      OutlinedButton.icon(
-        onPressed: connected && !busy && !polling && !discovering ? clearGenericCodes : null,
-        icon: const Icon(Icons.delete_outline),
-        label: const Text('Apagar falhas genéricas (04)'),
-      ),
-      const SizedBox(height: 8),
-      const Text('Códigos 03, 07 e 0A exibidos e armazenados. Acesso aprimorado ao TCM ainda não disponível.',
-        style: TextStyle(color: Colors.white60, fontSize: 12)),
-    ])),
-    sectionTitle('PowerShift DPS6 / TCM', Icons.settings),
-    panel(child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('Monitoramento avançado Ford — em desenvolvimento',
-        style: TextStyle(fontWeight: FontWeight.bold, color: Colors.amberAccent)),
-      SizedBox(height: 8),
-      Text('Leitura específica de TCM, temperatura da transmissão, '
-        'atuadores, adaptações e procedimentos de aprendizagem ainda NÃO estão disponíveis.'),
-      SizedBox(height: 8),
-      Text('Não execute comandos de programação ou testes ativos com adaptador não validado.',
-        style: TextStyle(color: Colors.white70)),
-    ])),
-    sectionTitle('Catálogo de módulos Ford', Icons.memory),
-    panel(child: Column(children: [
-      const Text('Lista informativa, não representa módulos detectados.',
-        style: TextStyle(color: Colors.amberAccent)),
-      ...fordModules.map((m) => ExpansionTile(
-        tilePadding: EdgeInsets.zero,
-        leading: const Icon(Icons.lock_outline),
-        title: Text('${m.id} — ${m.name}'),
-        subtitle: Text(m.bus),
-        children: [Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(m.notes))])),
-    ])),
-  ]);
+      if (entries.length > faultHistoryLimit)
+        TextButton(onPressed: () => setState(() => faultHistoryLimit += 30), child: const Text('Mostrar mais')),
+    ]));
+  }
 
   Widget get historyView => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    sectionTitle('Histórico de falhas', Icons.car_repair),
+    faultHistoryView,
     sectionTitle('Histórico local', Icons.history),
     panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       OutlinedButton.icon(
@@ -1455,10 +1258,105 @@ class _V08LinePainter extends CustomPainter {
       style: TextStyle(color: Colors.white60, fontSize: 12)),
   ]);
 
+  String tripDuration(double seconds) {
+    final minutes = (seconds / 60).floor();
+    return '${minutes ~/ 60}:${(minutes % 60).toString().padLeft(2, '0')}';
+  }
+
+  Widget metricTile(String label, String value, IconData icon) => Container(
+    padding: const EdgeInsets.all(12),
+    decoration: BoxDecoration(
+      color: const Color(0xFF152532),
+      borderRadius: BorderRadius.circular(14),
+    ),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Icon(icon, color: const Color(0xFF62DAD3), size: 19),
+      const SizedBox(height: 8),
+      Text(value, style: const TextStyle(
+        fontSize: 18, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()],
+      )),
+      const SizedBox(height: 4),
+      Text(label, style: const TextStyle(color: Color(0xFFB6C7D5), fontSize: 12)),
+    ]),
+  );
+
+  Widget get periodStats {
+    final today = DateTime.now();
+    final todayKey = tripDate(today);
+    final weekStart = tripDate(DateTime(today.year, today.month, today.day - today.weekday + 1));
+    final stats = tripDays.entries.where((entry) => switch (statsPeriod) {
+      0 => entry.key == todayKey,
+      1 => entry.key.compareTo(weekStart) >= 0 && entry.key.compareTo(todayKey) <= 0,
+      _ => true,
+    }).fold(const TripTotals(), (sum, entry) => sum + entry.value);
+
+    String number(double? value, String unit, {int digits = 2}) =>
+        value == null ? 'Indisponível' : '${value.toStringAsFixed(digits).replaceAll('.', ',')} $unit';
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('Estatísticas de viagem', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      SegmentedButton<int>(
+        segments: const [
+          ButtonSegment(value: 0, label: Text('Hoje')),
+          ButtonSegment(value: 1, label: Text('Semana')),
+          ButtonSegment(value: 2, label: Text('Total')),
+        ],
+        selected: {statsPeriod},
+        onSelectionChanged: (selection) => setState(() => statsPeriod = selection.single),
+      ),
+      const SizedBox(height: 12),
+      if (stats.seconds == 0)
+        const Text('Sem leituras de viagem neste período.')
+      else
+        LayoutBuilder(builder: (context, constraints) {
+          final width = constraints.maxWidth < 280 ? constraints.maxWidth : (constraints.maxWidth - 10) / 2;
+          final metrics = [
+            ('Distância', number(stats.distance, 'km'), Icons.route_outlined),
+            ('Velocidade média', number(stats.averageSpeed, 'km/h', digits: 1), Icons.speed),
+            ('Combustível usado', number(stats.fuelSeconds > 0 ? stats.liters : null, 'L'), Icons.local_gas_station_outlined),
+            ('Consumo médio', number(stats.consumption, 'L/100 km', digits: 1), Icons.insights),
+            if (stats.fuelCost != null || stats.pricedLiters > 0)
+              (stats.fuelCost != null ? 'Custo estimado' : 'Custo parcial',
+                'R\$ ${number(stats.fuelCost ?? stats.cost, '').trim()}', Icons.payments_outlined),
+            ('Tempo monitorado', tripDuration(stats.seconds), Icons.timer_outlined),
+            ('Tempo parado', tripDuration(stats.stoppedSeconds), Icons.pause_circle_outline),
+          ];
+          return Wrap(spacing: 10, runSpacing: 10, children: [
+            for (final (label, value, icon) in metrics)
+              SizedBox(width: width, child: metricTile(label, value, icon)),
+          ]);
+        }),
+      TextButton.icon(
+        onPressed: editFuelPrice,
+        icon: const Icon(Icons.local_gas_station_outlined),
+        label: Text(fuelPrice == null ? 'Definir preço por litro' : 'Preço: R\$ ${number(fuelPrice, '/L')}'),
+      ),
+    ]);
+  }
+
+  Widget tripChart(String title, List<double> samples) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+      const SizedBox(height: 6),
+      if (samples.length < 2)
+        const Text('Aguardando leituras.', style: TextStyle(color: Color(0xFFB6C7D5)))
+      else
+        SizedBox(
+          height: 100,
+          width: double.infinity,
+          child: CustomPaint(painter: _V08LinePainter(samples)),
+        ),
+    ],
+  );
+
   Widget get tripStats => panel(child: Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      const Text('Estatísticas da sessão', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+      periodStats,
+      const Divider(),
+      const Text('Sessão atual', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
       Text('Distância: ' + tripKm.toStringAsFixed(2) + ' km'),
       Text('Combustível (estimado): ' + estimatedLiters.toStringAsFixed(2) + ' L'),
       Text('Consumo médio: ' + (estimatedLiters > 0 ? (tripKm / estimatedLiters).toStringAsFixed(1) + ' km/L' : 'Indisponível')),
@@ -1472,85 +1370,19 @@ class _V08LinePainter extends CustomPainter {
         ],
         onChanged: (value) { if (value != null) setState(() { fuelType = value; currentLph = null; currentKml = null; lastTripSample = null; }); },
       ),
-      const Text('Consumo estimado pelo MAF, não calibrado para misturas flex ou enriquecimento.',
+      const Text('O app usa a vazão de combustível da central quando disponível e estima pelo MAF nos demais casos.',
         style: TextStyle(fontSize: 12, color: Colors.amberAccent)),
       const SizedBox(height: 12),
-      const Text('Velocidade • últimas 60 leituras'),
-      SizedBox(height: 100, child: CustomPaint(
-        painter: _V08LinePainter(speedSamples), child: const SizedBox.expand())),
-      const SizedBox(height: 8),
-      const Text('Temperatura do motor • últimas 60 leituras'),
-      SizedBox(height: 100, child: CustomPaint(
-        painter: _V08LinePainter(temperatureSamples), child: const SizedBox.expand())),
+      tripChart('Velocidade', speedSamples),
+      const SizedBox(height: 12),
+      tripChart('Temperatura do motor', temperatureSamples),
     ],
   ));
-
-  Widget get v08Artwork => panel(child: Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      const Text('Identidade visual V0.8', style: TextStyle(fontWeight: FontWeight.bold)),
-      const SizedBox(height: 8),
-      Center(child: SizedBox(
-        height: 170,
-        child: SvgPicture.asset(
-          'assets/design_v08/splash_preview.svg',
-          fit: BoxFit.contain,
-          placeholderBuilder: (_) => const Icon(Icons.directions_car, size: 70),
-        ),
-      )),
-      const Text('Arte vetorial de referência integrada ao aplicativo.',
-        style: TextStyle(fontSize: 12, color: Colors.white70)),
-    ],
-  ));
-
-  Widget get v08Shortcuts => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    sectionTitle('Acesso rápido • V0.8', Icons.grid_view_rounded),
-    LayoutBuilder(builder: (context, c) {
-      final w = (c.maxWidth - 12) / 2;
-      final items = <(String, IconData, int)>[
-        ('Conectar ELM327', Icons.bluetooth_connected, 1),
-        ('Códigos de falha', Icons.car_repair, 2),
-        ('Sensores em tempo real', Icons.monitor_heart, 0),
-        ('Módulos Ford', Icons.memory, 2),
-        ('Estatísticas de viagem', Icons.route, 0),
-        ('Histórico e relatórios', Icons.description_outlined, 3),
-      ];
-      return Wrap(spacing: 12, runSpacing: 12, children: [
-        for (final item in items) SizedBox(width: w, child: InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: () => setState(() => selectedTab = item.$3),
-          child: Container(
-            height: 116, padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: const Color(0xFF172840),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: const Color(0xFF295C8D))),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Icon(item.$2, color: const Color(0xFF42CFFF), size: 30),
-              const Spacer(),
-              Text(item.$1, maxLines: 2, style: const TextStyle(fontWeight: FontWeight.w600)),
-            ]),
-          ),
-        )),
-      ]);
-    }),
-    sectionTitle('Indicadores adicionais • V0.8', Icons.analytics_outlined),
-    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('Combustível: ' + (connected && fuelPercent != null ? fuelPercent!.toStringAsFixed(1) + ' %' : 'Indisponível')),
-      const SizedBox(height: 6),
-      Text('Distância percorrida: ' + (connected ? tripKm.toStringAsFixed(2) + ' km (estimada)' : 'Indisponível')),
-      const SizedBox(height: 6),
-      Text('Consumo instantâneo: ' + (connected && currentKml != null ? currentKml!.toStringAsFixed(1) + ' km/L (estimado)' : 'Indisponível')),
-      const SizedBox(height: 6),
-      const Text('Temperatura PowerShift: indisponível • PID do TCM não validado',
-        style: TextStyle(color: Colors.amberAccent)),
-    ])),
-  ]);
 
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Ford Diagnostic Pro'),
+      title: Text(const ['Ford Diagnostic Pro', 'Conexão', 'Diagnóstico', 'Histórico', 'Ajustes'][selectedTab]),
       actions: [
         Padding(padding: const EdgeInsets.only(right: 14),
           child: Icon(connected ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
@@ -1558,18 +1390,13 @@ class _V08LinePainter extends CustomPainter {
       ]),
     body: ListView(
       key: ValueKey('tela_$selectedTab'),
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
-      if (selectedTab == 0) ...[overview, v08Shortcuts, tripStats, v08Artwork],
+      if (selectedTab == 0) ...[overview, tripStats],
       if (selectedTab == 1) connectionPanel,
       if (selectedTab == 2) diagnostics,
       if (selectedTab == 3) historyView,
       if (selectedTab == 4) settingsView,
-      const SizedBox(height: 18),
-      const Text('V0.8 • DIAGNÓSTICO OBD-II GENÉRICO\n'
-        'Limpeza genérica 04 com confirmação; testes ativos, adaptações e programação bloqueados.',
-        textAlign: TextAlign.center,
-        style: TextStyle(color: Colors.white54, fontSize: 11)),
     ]),
     bottomNavigationBar: NavigationBar(
       selectedIndex: selectedTab,
@@ -1590,6 +1417,11 @@ class _V08LinePainter extends CustomPainter {
   _V08LinePainter(this.data);
   @override void paint(Canvas canvas, Size size) {
     if (data.length < 2) return;
+    final grid = Paint()..color = const Color(0xFF263B49);
+    for (var row = 1; row <= 3; row++) {
+      final y = size.height * row / 4;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
+    }
     final minVal = data.reduce(math.min);
     final maxVal = data.reduce(math.max);
     final range = math.max(1.0, maxVal - minVal);
@@ -1600,7 +1432,7 @@ class _V08LinePainter extends CustomPainter {
       if (i == 0) { path.moveTo(x, y); } else { path.lineTo(x, y); }
     }
     canvas.drawPath(path, Paint()
-      ..color = const Color(0xFF42CFFF)
+      ..color = const Color(0xFF62DAD3)
       ..strokeWidth = 2.5
       ..style = PaintingStyle.stroke);
   }
