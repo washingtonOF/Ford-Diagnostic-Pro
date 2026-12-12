@@ -1,4 +1,4 @@
-name: Ford Diagnostic Pro V0.9 - Testes e APK
+name: Ford Diagnostic Pro V0.9 - Validação de código
 on:
   workflow_dispatch:
   push:
@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 jobs:
-  validate-and-build:
+  validate:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -27,12 +27,3 @@ jobs:
         run: flutter analyze --no-fatal-infos
       - name: Tests
         run: flutter test
-      - name: Build debug APK
-        run: flutter build apk --debug
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Ford-Diagnostic-Pro-V09-debug
-          path: build/app/outputs/flutter-apk/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
