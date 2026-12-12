@@ -77,4 +77,12 @@ void main() {
     expect(udsModuleResponded('NO DATA'), isFalse);
     expect(udsModuleResponded('59 02 FF'), isTrue);
   });
+  test('Marcha estimada DPS6', () {
+    expect(estimateGear(3000, 116), 6);
+    expect(estimateGear(3000, 51), 3);
+    expect(estimateGear(2900, 20), 1);
+    expect(estimateGear(800, 0), isNull);
+    // Relacao entre 5a e 6a: troca em andamento.
+    expect(estimateGear(3000, 105), isNull);
+  });
 }

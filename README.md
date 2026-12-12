@@ -9,6 +9,7 @@ Aplicativo Android de diagnóstico OBD-II genérico, voltado ao **Ford New Fiest
 - Sensores genéricos: temperatura, RPM, velocidade, carga, temperatura de admissão, tensão da ECU, acelerador, avanço de ignição, pressão de admissão e temperatura ambiente quando anunciados.
 - Prontidão dos monitores e luz MIL (PID 0101), freeze frame (modo 02) e VIN decodificado com remontagem ISO-TP.
 - Leitura de falhas por módulo Ford na rede HS-CAN via UDS somente leitura (PCM, TCM, ABS, direção elétrica e airbag), com endereçamento CAN por módulo.
+- Indicador de marcha estimada do PowerShift DPS6 (relação rotação x velocidade, com as relações reais das marchas e do diferencial; não é leitura direta do TCM).
 - Leitura de DTCs genéricos modos 03, 07 e 0A, com descrição em português para códigos comuns e pesquisa do código no Google; VIN bruto (0902).
 - Limpeza de falhas genéricas (modo 04) somente com veículo parado, velocidade zero e RPM zero confirmados pelo veículo, confirmação do usuário e releitura do modo 03 depois.
 - Reconexão automática ao último adaptador após queda de comunicação (até 5 tentativas) e tela mantida acesa enquanto conectado.

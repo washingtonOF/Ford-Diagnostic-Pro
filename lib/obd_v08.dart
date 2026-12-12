@@ -240,3 +240,30 @@ ReadinessInfo? parseReadiness(String raw) {
   }
   return ReadinessInfo((a & 0x80) != 0, a & 0x7F, done, total);
 }
+
+/// Relacoes totais (marcha x diferencial) do PowerShift DPS6 do
+/// New Fiesta 1.6: marchas 3,917/2,429/1,436/1,021/0,867/0,702,
+/// diferencial 4,105 (1a, 2a, 5a, 6a) e 4,588 (3a, 4a, re).
+const dps6TotalRatios = <double>[16.079, 9.971, 6.588, 4.684, 3.559, 2.882];
+
+/// Estima a marcha engatada (1 a 6) pela relacao entre rotacao do motor
+/// e velocidade do veiculo. Retorna null parado, em neutro ou durante a
+/// troca (embreagem deslizando, relacao entre duas marchas).
+/// [tireCircumferenceM] e a circunferencia efetiva do pneu; calibrar apos
+/// teste real se o indicador errar de forma consistente.
+int? estimateGear(double rpm, double speedKmh,
+    {double tireCircumferenceM = 1.86}) {
+  if (speedKmh < 5 || rpm < 900) return null;
+  final ratio = rpm * tireCircumferenceM * 60 / (speedKmh * 1000);
+  var bestGear = 0;
+  var bestDiff = double.infinity;
+  for (var i = 0; i < dps6TotalRatios.length; i++) {
+    final diff = (ratio - dps6TotalRatios[i]).abs() / dps6TotalRatios[i];
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestGear = i + 1;
+    }
+  }
+  // Tolerancia de 10%: a menor distancia entre marchas vizinhas e ~23%.
+  return bestDiff <= 0.10 ? bestGear : null;
+}

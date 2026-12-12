@@ -864,6 +864,51 @@ class _DashboardState extends State<Dashboard> {
     ],
   );
 
+  /// Indicador de marcha estimada do PowerShift (relacao RPM x velocidade).
+  Widget get gearIndicator {
+    final rpm = values['0C'];
+    final speed = values['0D'];
+    final gear = (connected && rpm != null && speed != null)
+        ? v08.estimateGear(rpm, speed)
+        : null;
+    final stopped = connected && (speed == null || speed < 5);
+    return panel(child: Row(children: [
+      Container(
+        width: 76, height: 76,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: gear != null ? const Color(0xFF3AE3A4) : Colors.white24,
+            width: 3),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          gear != null ? '$gear' : (stopped ? 'N' : '–'),
+          style: const TextStyle(fontSize: 36, fontWeight: FontWeight.w900)),
+      ),
+      const SizedBox(width: 16),
+      Expanded(child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('MARCHA ESTIMADA', style: TextStyle(
+          color: Color(0xFF7DD6FF), letterSpacing: 2, fontSize: 11,
+          fontWeight: FontWeight.bold)),
+        const SizedBox(height: 4),
+        Text(
+          !connected
+            ? 'Conecte ao adaptador para estimar a marcha.'
+            : gear != null
+              ? '${gear}ª marcha engatada (PowerShift DPS6).'
+              : stopped
+                ? 'Veículo parado ou em neutro.'
+                : 'Troca de marcha em andamento.',
+          style: const TextStyle(color: Colors.white70, fontSize: 13)),
+        const Text('Estimativa pela relação rotação x velocidade; '
+          'não é leitura direta do TCM.',
+          style: TextStyle(color: Colors.white38, fontSize: 11)),
+      ])),
+    ]));
+  }
+
   Widget get overview => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
     Container(
       decoration: BoxDecoration(
@@ -1286,7 +1331,7 @@ class _DashboardState extends State<Dashboard> {
       key: ValueKey('tela_$selectedTab'),
       padding: const EdgeInsets.all(16),
       children: [
-      if (selectedTab == 0) ...[overview, v08Shortcuts, tripStats, v08Artwork],
+      if (selectedTab == 0) ...[overview, gearIndicator, v08Shortcuts, tripStats, v08Artwork],
       if (selectedTab == 1) connectionPanel,
       if (selectedTab == 2) diagnostics,
       if (selectedTab == 3) historyView,
