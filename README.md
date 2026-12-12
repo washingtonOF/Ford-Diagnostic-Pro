@@ -70,7 +70,7 @@ O aplicativo agora lista módulos Ford como **catálogo planejado** (não como m
 ## V0.9 — perfis esportivos e monitor da transmissão
 - Painel de condução com perfis ECO, SPORT, NORMAL, ROAD, POWER e DIAGNOSTIC; a seleção é salva localmente.
 - Indicadores de cada perfil usam apenas PIDs genéricos efetivamente lidos e estimativas já disponíveis no app.
-- Interface visual PRND e indicador 1ª–6ª adicionados como estrutura de monitoramento; **posição e marcha real ainda não são lidas** porque a comunicação proprietária TCM/DPS6 e os PIDs Ford não foram implementados/validados.
+- Interface visual PRND e indicador 1ª–6ª adicionados. A marcha numérica pode ser lida pelo PID SAE 01A4 quando a ECU anuncia suporte; a posição P/R/N/D continua dependendo da comunicação proprietária TCM/DPS6. O código 1 do PID pode ser ambíguo entre 1ª e ré.
 - Os perfis não alteram ECU, acelerador ou estratégia de troca de marchas. São modos de visualização/telemetria.
 - A DPS6 não possui sensor de temperatura da transmissão conforme documentação Ford; esse valor não será inventado nem exibido como leitura real.
 - Ver `docs/V09_STATUS.md` para limites e próximos passos.
