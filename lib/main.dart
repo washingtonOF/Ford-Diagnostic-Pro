@@ -600,9 +600,17 @@ class _DashboardState extends State<Dashboard> {
       alert('tensao', 'Tensao eletrica anormal',
           'Tensao em ${voltage.toStringAsFixed(1)} V. Verifique bateria e alternador.');
     }
-    if (fuelPercent != null && fuelPercent! < 15) {
+    if (fuelPercent != null && fuelPercent! <= 1) {
+      alert('combustivel_critico', 'Combustivel critico: 1%',
+          'Nivel em ${fuelPercent!.round()}%. Abasteca imediatamente para nao ficar na rua e nao danificar a bomba.');
+    } else if (fuelPercent != null && fuelPercent! < 15) {
       alert('combustivel', 'Combustivel baixo',
           'Nivel em ${fuelPercent!.round()}%. Programe o abastecimento.');
+    }
+    if (fuelPercent != null && fuelPercent! > 20) {
+      // Reabasteceu: libera os avisos para a proxima vez.
+      shownAlerts.remove('combustivel');
+      shownAlerts.remove('combustivel_critico');
     }
     if (readiness != null && readiness!.milOn) {
       alert('mil', 'Luz de injecao acesa',
