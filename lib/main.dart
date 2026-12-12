@@ -1967,14 +1967,14 @@ class _DashboardState extends State<Dashboard> {
         icon: const Icon(Icons.delete_outline),
         label: const Text('Apagar falhas dos modulos (PCM e TCM)')),
       const SizedBox(height: 8),
-      const OutlinedButton.icon(
+      OutlinedButton.icon(
         onPressed: null,
-        icon: Icon(Icons.restart_alt),
+        icon: const Icon(Icons.restart_alt),
         label: Text('Reset KAM do TCM (em pesquisa)')),
       const SizedBox(height: 8),
-      const OutlinedButton.icon(
+      OutlinedButton.icon(
         onPressed: null,
-        icon: Icon(Icons.school_outlined),
+        icon: const Icon(Icons.school_outlined),
         label: Text('Aprendizado adaptativo da embreagem (em pesquisa)')),
       const SizedBox(height: 8),
       const Text('Reset KAM e aprendizado adaptativo ficam desativados ate '
