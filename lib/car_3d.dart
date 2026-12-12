@@ -47,8 +47,8 @@ const moduleLabels = <String, String>{
 };
 
 /// Modelo 3D procedural de hatch prata estilo New Fiesta, giravel com o
-/// dedo. Geometria com sombreamento por normal e ordenacao por
-/// profundidade, sem asset externo.
+/// dedo. Silhuetas laterais inteiras, descarte das faces voltadas para
+/// tras e sombreamento por normal, sem asset externo.
 class Car3DView extends StatefulWidget {
   final List<ModuleMarker> markers;
   final String? selectedId;
@@ -65,7 +65,7 @@ class Car3DView extends StatefulWidget {
 }
 
 class _Car3DViewState extends State<Car3DView> {
-  double yaw = -0.65;
+  double yaw = 0.65;
   double pitch = 0.38;
 
   Vec3 rotate(Vec3 p) {
@@ -73,19 +73,15 @@ class _Car3DViewState extends State<Car3DView> {
     final cp = math.cos(pitch), sp = math.sin(pitch);
     final x1 = p.x * cy - p.y * sy;
     final y1 = p.x * sy + p.y * cy;
-    final z2 = p.z * cp - y1 * sp;
-    final y2 = p.z * sp + y1 * cp;
-    return Vec3(x1, y2, z2);
+    return Vec3(x1, p.z * sp + y1 * cp, p.z * cp - y1 * sp);
   }
 
   Offset project(Vec3 p, Size size) {
     final r = rotate(p);
     final scale = size.width / 5.0;
     return Offset(
-        size.width / 2 + r.x * scale, size.height * 0.60 - r.z * scale);
+        size.width / 2 + r.x * scale, size.height * 0.62 - r.z * scale);
   }
-
-  double depthOf(Vec3 p) => rotate(p).y;
 
   @override
   Widget build(BuildContext context) {
@@ -117,7 +113,6 @@ class _Car3DViewState extends State<Car3DView> {
             markers: widget.markers,
             selectedId: widget.selectedId,
             project: (p) => project(p, size),
-            depthOf: depthOf,
             rotate: rotate,
           ),
         ),
@@ -129,132 +124,160 @@ class _Car3DViewState extends State<Car3DView> {
 class _Face {
   final List<Vec3> points;
   final Color color;
-  const _Face(this.points, this.color);
+  final bool noCull;
+  const _Face(this.points, this.color, {this.noCull = false});
 }
 
 class _CarPainter extends CustomPainter {
   final List<ModuleMarker> markers;
   final String? selectedId;
   final Offset Function(Vec3) project;
-  final double Function(Vec3) depthOf;
   final Vec3 Function(Vec3) rotate;
   _CarPainter({
     required this.markers,
     required this.selectedId,
     required this.project,
-    required this.depthOf,
     required this.rotate,
   });
 
-  /// Extruda um perfil lateral (x,z) entre duas larguras, com topo mais
-  /// estreito que a base para dar volume de carroceria.
-  void extrude(List<_Face> faces, List<List<double>> profile,
-      double halfBase, double halfTop, Color side, Color top,
-      {double baseZ = 0.20}) {
+  static const silver = Color(0xFFCDD4DA);
+  static const top = Color(0xFFE9EDEF);
+  static const glass = Color(0xFF182C3A);
+  static const trim = Color(0xFF12161C);
+
+  double depthOf(Vec3 p) => rotate(p).y;
+
+  void extruded(List<_Face> faces, List<List<double>> profile,
+      double halfBase, double halfTop, Color side, Color topColor,
+      double baseZ) {
+    for (final sgn in [-1, 1]) {
+      final pts = <Vec3>[
+        for (final p in profile) Vec3(p[0], sgn * halfBase, p[1]),
+        Vec3(profile.last[0], sgn * halfBase, baseZ),
+        Vec3(profile.first[0], sgn * halfBase, baseZ),
+      ];
+      faces.add(_Face(sgn > 0 ? pts.reversed.toList() : pts, side));
+      for (var i = 0; i + 1 < profile.length; i++) {
+        final a = profile[i], b = profile[i + 1];
+        faces.add(_Face([
+          Vec3(a[0], sgn * halfTop, a[1]), Vec3(b[0], sgn * halfTop, b[1]),
+          Vec3(b[0], sgn * halfBase, b[1]), Vec3(a[0], sgn * halfBase, a[1]),
+        ], topColor));
+      }
+    }
     for (var i = 0; i + 1 < profile.length; i++) {
       final a = profile[i], b = profile[i + 1];
       faces.add(_Face([
-        Vec3(a[0], -halfTop, a[1]), Vec3(b[0], -halfTop, b[1]),
-        Vec3(b[0], -halfBase, baseZ), Vec3(a[0], -halfBase, baseZ),
-      ], side));
-      faces.add(_Face([
-        Vec3(b[0], halfTop, b[1]), Vec3(a[0], halfTop, a[1]),
-        Vec3(a[0], halfBase, baseZ), Vec3(b[0], halfBase, baseZ),
-      ], side));
-      faces.add(_Face([
         Vec3(a[0], -halfTop, a[1]), Vec3(a[0], halfTop, a[1]),
         Vec3(b[0], halfTop, b[1]), Vec3(b[0], -halfTop, b[1]),
-      ], top));
+      ], topColor));
     }
-    final first = profile.first, last = profile.last;
+    final f = profile.first, l = profile.last;
     faces.add(_Face([
-      Vec3(first[0], -halfTop, first[1]), Vec3(first[0], halfTop, first[1]),
-      Vec3(first[0], halfBase, baseZ), Vec3(first[0], -halfBase, baseZ),
+      Vec3(f[0], -halfBase, f[1]), Vec3(f[0], halfBase, f[1]),
+      Vec3(f[0], halfBase, baseZ), Vec3(f[0], -halfBase, baseZ),
     ], side));
     faces.add(_Face([
-      Vec3(last[0], halfTop, last[1]), Vec3(last[0], -halfTop, last[1]),
-      Vec3(last[0], -halfBase, baseZ), Vec3(last[0], halfBase, baseZ),
+      Vec3(l[0], halfBase, l[1]), Vec3(l[0], -halfBase, l[1]),
+      Vec3(l[0], -halfBase, baseZ), Vec3(l[0], halfBase, baseZ),
     ], side));
   }
 
   List<_Face> buildFaces() {
     final faces = <_Face>[];
-    const silver = Color(0xFFD3D8DD);
-    const silverTop = Color(0xFFE8ECEF);
-    const glass = Color(0xFF1D3442);
-    const trim = Color(0xFF14181E);
-
-    // Carroceria inferior: silhueta de hatch compacto, capô curto e
-    // inclinado, traseira curta e alta.
-    const bodyProfile = <List<double>>[
-      [1.98, 0.34], [2.00, 0.52], [1.88, 0.66], [1.55, 0.74],
-      [1.05, 0.80], [0.72, 0.84], [-1.45, 0.86], [-1.80, 0.84],
-      [-1.94, 0.74], [-1.96, 0.50], [-1.92, 0.32],
+    const body = <List<double>>[
+      [1.98, 0.36], [2.00, 0.54], [1.90, 0.68], [1.58, 0.76],
+      [1.08, 0.82], [0.74, 0.86], [-1.42, 0.88], [-1.78, 0.86],
+      [-1.93, 0.76], [-1.96, 0.52], [-1.92, 0.34],
     ];
-    extrude(faces, bodyProfile, 0.86, 0.78, silver, silverTop);
+    extruded(faces, body, 0.85, 0.74, silver, top, 0.22);
 
-    // Cabine: para-brisa bem inclinado, teto curvo, tampa traseira
-    // inclinada de hatch.
-    const cabProfile = <List<double>>[
-      [0.80, 0.84], [0.45, 1.18], [0.10, 1.36], [-0.70, 1.40],
-      [-1.15, 1.30], [-1.58, 0.90],
+    const cab = <List<double>>[
+      [0.82, 0.86], [0.48, 1.20], [0.12, 1.38], [-0.68, 1.42],
+      [-1.12, 1.32], [-1.56, 0.90],
     ];
-    // Laterais de vidro e teto prata por trecho.
-    for (var i = 0; i + 1 < cabProfile.length; i++) {
-      final a = cabProfile[i], b = cabProfile[i + 1];
-      final isRoof = i == 2;
-      const cabBase = 0.76, cabTop = 0.62;
-      faces.add(_Face([
-        Vec3(a[0], -cabTop, a[1]), Vec3(b[0], -cabTop, b[1]),
-        Vec3(b[0], -cabBase, 0.84), Vec3(a[0], -cabBase, 0.84),
-      ], isRoof ? silver : glass));
-      faces.add(_Face([
-        Vec3(b[0], cabTop, b[1]), Vec3(a[0], cabTop, a[1]),
-        Vec3(a[0], cabBase, 0.84), Vec3(b[0], cabBase, 0.84),
-      ], isRoof ? silver : glass));
-      faces.add(_Face([
-        Vec3(a[0], -cabTop, a[1]), Vec3(a[0], cabTop, a[1]),
-        Vec3(b[0], cabTop, b[1]), Vec3(b[0], -cabTop, b[1]),
-      ], isRoof ? silverTop : glass));
+    for (final sgn in [-1, 1]) {
+      final pts = <Vec3>[
+        for (final p in cab) Vec3(p[0], sgn * 0.72, p[1]),
+        Vec3(cab.last[0], sgn * 0.72, 0.86),
+        Vec3(cab.first[0], sgn * 0.72, 0.86),
+      ];
+      faces.add(_Face(sgn > 0 ? pts.reversed.toList() : pts, glass));
     }
-
-    // Grade dianteira escura estilo Fiesta.
-    faces.add(_Face([
-      const Vec3(2.01, -0.42, 0.58), const Vec3(2.01, 0.42, 0.58),
-      const Vec3(2.01, 0.34, 0.38), const Vec3(2.01, -0.34, 0.38),
-    ], trim));
-
-    // Rodas com caixa de roda escura, pneu e aro.
-    for (final wx in [1.28, -1.28]) {
-      for (final side in [-1, 1]) {
-        final yArch = side * 0.865;
-        final yTire = side * 0.885;
-        List<Vec3> disc(double y, double radius, double cz) => [
-              for (var i = 0; i < 20; i++)
-                Vec3(wx + radius * math.cos(i * math.pi / 10), y,
-                    cz + radius * math.sin(i * math.pi / 10))
-            ];
-        faces.add(_Face(disc(yArch, 0.40, 0.34), trim));
-        faces.add(_Face(disc(yTire, 0.34, 0.34), const Color(0xFF0B0D10)));
-        faces.add(_Face(disc(yTire, 0.20, 0.34), const Color(0xFF8E979F)));
-        faces.add(_Face(disc(yTire, 0.07, 0.34), trim));
+    for (var i = 0; i + 1 < cab.length; i++) {
+      final a = cab[i], b = cab[i + 1];
+      faces.add(_Face([
+        Vec3(a[0], -0.60, a[1]), Vec3(a[0], 0.60, a[1]),
+        Vec3(b[0], 0.60, b[1]), Vec3(b[0], -0.60, b[1]),
+      ], i == 2 ? top : glass));
+      for (final sgn in [-1, 1]) {
+        faces.add(_Face([
+          Vec3(a[0], sgn * 0.60, a[1]), Vec3(b[0], sgn * 0.60, b[1]),
+          Vec3(b[0], sgn * 0.72, b[1]), Vec3(a[0], sgn * 0.72, a[1]),
+        ], i == 2 ? silver : glass));
       }
     }
 
-    // Faróis alongados e lanternas.
-    for (final side in [-1, 1]) {
+    final near = rotate(const Vec3(0, 1, 0)).y > 0 ? 1 : -1;
+    // Detalhes do lado da camera: saia, linha de cintura e pilares.
+    final y = near * 0.856;
+    faces.add(_Face([
+      Vec3(1.85, y, 0.30), Vec3(-1.85, y, 0.30),
+      Vec3(-1.85, y, 0.22), Vec3(1.85, y, 0.22),
+    ], trim, noCull: true));
+    faces.add(_Face([
+      Vec3(1.80, y, 0.62), Vec3(-1.80, y, 0.66),
+      Vec3(-1.80, y, 0.62), Vec3(1.80, y, 0.58),
+    ], const Color(0xFFA0A8AF), noCull: true));
+    for (final pillar in [
+      [0.60, 0.46, 0.86, 1.24],
+      [-0.22, -0.36, 0.86, 1.40],
+      [-1.02, -1.18, 0.86, 1.30],
+    ]) {
       faces.add(_Face([
-        Vec3(1.97, side * 0.48, 0.70), Vec3(1.86, side * 0.80, 0.68),
-        Vec3(1.88, side * 0.80, 0.58), Vec3(1.99, side * 0.48, 0.58),
-      ], const Color(0xFFBFE9FF)));
+        Vec3(pillar[0], near * 0.726, pillar[2]),
+        Vec3(pillar[1], near * 0.726, pillar[3]),
+        Vec3(pillar[1] - 0.10, near * 0.726, pillar[3]),
+        Vec3(pillar[0] - 0.10, near * 0.726, pillar[2]),
+      ], silver, noCull: true));
+    }
+
+    // Grade dianteira.
+    faces.add(const _Face([
+      Vec3(2.01, -0.40, 0.60), Vec3(2.01, 0.40, 0.60),
+      Vec3(2.01, 0.32, 0.40), Vec3(2.01, -0.32, 0.40),
+    ], trim));
+
+    // Rodas somente do lado da camera.
+    for (final wx in [1.26, -1.26]) {
+      for (final spec in [
+        [0.855, 0.41, trim],
+        [0.875, 0.345, const Color(0xFF0A0C0F)],
+        [0.88, 0.205, const Color(0xFF969EA6)],
+        [0.885, 0.075, trim],
+      ]) {
+        final yy = near * (spec[0] as double);
+        final r = spec[1] as double;
+        faces.add(_Face([
+          for (var i = 0; i < 24; i++)
+            Vec3(wx + r * math.cos(i * math.pi / 12), yy,
+                0.345 + r * math.sin(i * math.pi / 12))
+        ], spec[2] as Color, noCull: true));
+      }
+    }
+
+    for (final sgn in [-1, 1]) {
       faces.add(_Face([
-        Vec3(-1.95, side * 0.78, 0.80), Vec3(-1.90, side * 0.42, 0.80),
-        Vec3(-1.92, side * 0.42, 0.68), Vec3(-1.97, side * 0.78, 0.68),
-      ], const Color(0xFFE5484D)));
-      // Retrovisores.
+        Vec3(1.96, sgn * 0.46, 0.72), Vec3(1.84, sgn * 0.82, 0.70),
+        Vec3(1.86, sgn * 0.82, 0.60), Vec3(1.98, sgn * 0.46, 0.60),
+      ], const Color(0xFFAFE1FA)));
       faces.add(_Face([
-        Vec3(0.62, side * 0.86, 0.98), Vec3(0.48, side * 0.86, 0.98),
-        Vec3(0.48, side * 0.86, 0.86), Vec3(0.62, side * 0.86, 0.86),
+        Vec3(-1.94, sgn * 0.80, 0.82), Vec3(-1.88, sgn * 0.44, 0.82),
+        Vec3(-1.90, sgn * 0.44, 0.70), Vec3(-1.96, sgn * 0.80, 0.70),
+      ], const Color(0xFFDC3C42)));
+      faces.add(_Face([
+        Vec3(0.64, sgn * 0.88, 1.00), Vec3(0.48, sgn * 0.88, 1.00),
+        Vec3(0.48, sgn * 0.88, 0.88), Vec3(0.64, sgn * 0.88, 0.88),
       ], silver));
     }
     return faces;
@@ -266,9 +289,9 @@ class _CarPainter extends CustomPainter {
         .cross(face.points[2] - face.points[0])
         .normalized();
     final rotated = rotate(normal);
-    const light = Vec3(-0.4, -0.6, 0.8);
-    final intensity = (rotated.dot(light.normalized())).abs();
-    final factor = 0.62 + 0.45 * intensity;
+    const light = Vec3(-0.35, -0.55, 0.75);
+    final intensity = rotated.dot(light.normalized()).abs();
+    final factor = 0.60 + 0.48 * intensity;
     return Color.fromARGB(
       color.alpha,
       (color.red * factor).round().clamp(0, 255),
@@ -279,19 +302,26 @@ class _CarPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final ground = Paint()..color = Colors.black.withOpacity(0.35);
     canvas.drawOval(
         Rect.fromCenter(
-            center: Offset(size.width / 2, size.height * 0.88),
-            width: size.width * 0.90,
-            height: 40),
-        ground);
+            center: Offset(size.width / 2, size.height * 0.86),
+            width: size.width * 0.84,
+            height: 36),
+        Paint()..color = Colors.black.withOpacity(0.35));
 
     final faces = buildFaces();
-    double avgDepth(_Face f) =>
-        f.points.map(depthOf).reduce((x, y) => x + y) / f.points.length;
-    faces.sort((a, b) => avgDepth(b).compareTo(avgDepth(a)));
+    double sortKey(_Face f) =>
+        f.points.map(depthOf).reduce((x, y) => x + y) / f.points.length +
+        (f.noCull ? 10 : 0);
+    faces.sort((a, b) => sortKey(a).compareTo(sortKey(b)));
     for (final face in faces) {
+      if (!face.noCull) {
+        final c = face.points.reduce((x, y) => x + y);
+        final center = Vec3(c.x / face.points.length,
+            c.y / face.points.length, c.z / face.points.length);
+        final outward = Vec3(center.x, center.y, center.z - 0.55);
+        if (rotate(outward).y <= 0) continue;
+      }
       final path = Path();
       for (var i = 0; i < face.points.length; i++) {
         final p = project(face.points[i]);
@@ -303,16 +333,10 @@ class _CarPainter extends CustomPainter {
       }
       path.close();
       canvas.drawPath(path, Paint()..color = shaded(face.color, face));
-      canvas.drawPath(
-          path,
-          Paint()
-            ..color = Colors.black.withOpacity(0.10)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 0.6);
     }
 
     final sorted = [...markers]
-      ..sort((a, b) => depthOf(b.position).compareTo(depthOf(a.position)));
+      ..sort((a, b) => depthOf(a.position).compareTo(depthOf(b.position)));
     for (final marker in sorted) {
       final pos = project(marker.position);
       final color = switch (marker.state) {
@@ -333,7 +357,6 @@ class _CarPainter extends CustomPainter {
             ..color = Colors.white
             ..style = PaintingStyle.stroke
             ..strokeWidth = 2);
-      // Rotulo apenas do selecionado ou com falha, para nao poluir.
       if (selected || marker.state == ModuleVisualState.fault) {
         final text = TextPainter(
           text: TextSpan(
@@ -361,6 +384,5 @@ class _CarPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_CarPainter old) =>
-      old.markers != markers || old.selectedId != selectedId;
+  bool shouldRepaint(_CarPainter old) => true;
 }

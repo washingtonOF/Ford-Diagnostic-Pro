@@ -1138,6 +1138,7 @@ class _DashboardState extends State<Dashboard> {
           style: TextStyle(color: Colors.white38, fontSize: 11)),
         const SizedBox(height: 8),
         SegmentedButton<inc.DriveMode>(
+          showSelectedIcon: false,
           segments: [
             for (final mode in inc.DriveMode.values)
               ButtonSegment(value: mode, label: Text(mode == inc.DriveMode.sport ? 'Sport' : mode.label)),
