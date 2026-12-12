@@ -149,6 +149,7 @@ class _DashboardState extends State<Dashboard> {
   bool connected = false, busy = false;
   String selectedDrivingProfile = 'SPORT';
   String currentGearDisplay = 'Indisponível';
+  int? currentGearNumber;
   String gearDataStatus = 'Aguardando leitura';
   double? currentGearRatio;
   bool connectingBluetooth = false;
@@ -253,72 +254,95 @@ class _DashboardState extends State<Dashboard> {
     ],
   ));
 
-  Widget get gearMonitorPanel => panel(child: Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Row(children: [
-        const Icon(Icons.settings, color: Color(0xFF55D7FF)),
-        const SizedBox(width: 8),
-        const Expanded(child: Text('TRANSMISSÃO POWERSHIFT DPS6',
-          style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: .7))),
-        const Text('TCM', style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold)),
-      ]),
-      const SizedBox(height: 12),
-      Row(children: [
-        for (final gear in const ['P', 'R', 'N', 'D'])
-          Expanded(child: Container(
-            margin: const EdgeInsets.only(right: 6),
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0D1B2B),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFF38536D))),
-            child: Text(gear, textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900, color: Colors.white54)),
-          )),
-      ]),
-      const SizedBox(height: 10),
-      const Text('INDICADOR DE MARCHAS', style: TextStyle(
-        fontSize: 10, color: Colors.white54, letterSpacing: 1)),
-      const SizedBox(height: 6),
-      Row(children: [
-        for (final gear in const ['1', '2', '3', '4', '5', '6'])
-          Expanded(child: Container(
-            margin: const EdgeInsets.only(right: 5),
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0D1B2B),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFF38536D))),
-            child: Text(gear, textAlign: TextAlign.center,
-              style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white38)),
-          )),
-      ]),
-      const SizedBox(height: 12),
-      Row(children: [
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('POSIÇÃO', style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
-          const SizedBox(height: 3),
-          const Text('Indisponível', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-        ])),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('MARCHA ATUAL', style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
-          const SizedBox(height: 3),
-          Text(currentGearDisplay, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
-          if (currentGearRatio != null)
-            Text('Relação: ${currentGearRatio!.toStringAsFixed(3)}',
-              style: const TextStyle(fontSize: 11, color: Colors.white60)),
-        ])),
-      ]),
-      const SizedBox(height: 8),
-      Text(gearDataStatus, style: const TextStyle(fontSize: 11, color: Colors.amberAccent)),
-      const SizedBox(height: 4),
-      const Text('A posição P/R/N/D continua dependendo de dados proprietários do TCM. '
-        'A leitura numérica usa o PID SAE 01A4 somente quando a ECU anuncia suporte. '
-        'O código 1 pode representar 1ª marcha ou ré.',
-        style: TextStyle(fontSize: 11, color: Colors.white60)),
-    ],
-  ));
+  Widget get gearMonitorPanel {
+    final gear = currentGearNumber;
+    final neutralConfirmed = gear == 0;
+    final forwardGearConfirmed = gear != null && gear >= 2 && gear <= 6;
+    final firstOrReverseAmbiguous = gear == 1;
+    final gearAvailable = gear != null && gear >= 0 && gear <= 6;
+
+    Widget gearChip(String label, {required bool active, bool warning = false}) =>
+      Expanded(child: Container(
+        margin: const EdgeInsets.only(right: 5),
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        decoration: BoxDecoration(
+          color: active
+            ? (warning ? const Color(0xFF59451B) : const Color(0xFF124B43))
+            : const Color(0xFF0D1B2B),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: active
+            ? (warning ? Colors.amberAccent : const Color(0xFF3AE3A4))
+            : const Color(0xFF38536D))),
+        child: Text(label, textAlign: TextAlign.center,
+          style: TextStyle(fontWeight: FontWeight.bold,
+            color: active ? Colors.white : Colors.white38)),
+      ));
+
+    final position = neutralConfirmed
+      ? 'N • neutro confirmado'
+      : forwardGearConfirmed
+        ? 'Marcha à frente • seletor não identificado'
+        : firstOrReverseAmbiguous
+          ? '1ª marcha ou ré • não distinguível'
+          : 'Indisponível • TCM não identificado';
+
+    return panel(child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          const Icon(Icons.settings, color: Color(0xFF55D7FF)),
+          const SizedBox(width: 8),
+          const Expanded(child: Text('TRANSMISSÃO POWERSHIFT DPS6',
+            style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: .7))),
+          const Text('TCM', style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold)),
+        ]),
+        const SizedBox(height: 12),
+        const Text('POSIÇÃO DO SELETOR • P / R / N / D',
+          style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: .7)),
+        const SizedBox(height: 6),
+        Row(children: [
+          gearChip('P', active: false),
+          gearChip('R', active: false),
+          gearChip('N', active: neutralConfirmed),
+          gearChip('D', active: false),
+        ]),
+        const SizedBox(height: 10),
+        const Text('MARCHAS • 1ª A 6ª',
+          style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
+        const SizedBox(height: 6),
+        Row(children: [
+          for (var n = 1; n <= 6; n++)
+            gearChip('$n',
+              active: gear == n && n != 1,
+              warning: false),
+        ]),
+        const SizedBox(height: 12),
+        Row(children: [
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('POSIÇÃO ESTIMADA', style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
+            const SizedBox(height: 3),
+            Text(position, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+          ])),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('MARCHA ATUAL', style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
+            const SizedBox(height: 3),
+            Text(currentGearDisplay, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
+            if (currentGearRatio != null)
+              Text('Relação: ${currentGearRatio!.toStringAsFixed(3)}',
+                style: const TextStyle(fontSize: 11, color: Colors.white60)),
+          ])),
+        ]),
+        const SizedBox(height: 8),
+        Text(gearDataStatus, style: const TextStyle(fontSize: 11, color: Colors.amberAccent)),
+        const SizedBox(height: 4),
+        const Text('Somente o neutro é destacado quando o PID confirma código 0. '
+          'Os códigos 2 a 6 indicam marcha à frente, mas não confirmam a posição D. '
+          'O código 1 pode representar 1ª ou ré. P/R/D e dados proprietários do TCM '
+          'exigem comunicação Ford específica ainda não validada.',
+          style: TextStyle(fontSize: 11, color: Colors.white60)),
+      ],
+    ));
+  }
 
   Widget get drivingProfileReadout {
     final rpm = _displayPid('0C');
@@ -639,6 +663,7 @@ class _DashboardState extends State<Dashboard> {
         final gearData = v08.parseTransmissionGear(await obd.command('01A4'));
         if (gearData != null && gearData.gearSupported && gearData.gear != null) {
           final gear = gearData.gear!;
+          currentGearNumber = gear;
           currentGearDisplay = gear == 0 ? 'N (neutro)'
               : gear == 1 ? '1ª / R*'
               : gear <= 6 ? '${gear}ª'
@@ -648,11 +673,13 @@ class _DashboardState extends State<Dashboard> {
               ? 'PID SAE 01A4 • 1ª e ré não distinguíveis neste código'
               : 'PID SAE 01A4 • leitura anunciada pela ECU';
         } else {
+          currentGearNumber = null;
           currentGearDisplay = 'Não suportada';
           currentGearRatio = null;
           gearDataStatus = 'A ECU não confirmou suporte ao status de marcha';
         }
       } else {
+        currentGearNumber = null;
         currentGearDisplay = 'Não suportada';
         currentGearRatio = null;
         gearDataStatus = 'PID 01A4 não anunciado pela ECU';
