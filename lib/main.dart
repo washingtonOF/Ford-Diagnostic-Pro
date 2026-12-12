@@ -147,6 +147,7 @@ class _DashboardState extends State<Dashboard> {
   final List<String> sensorOrder = ['05', '0C', '42', '0D', '0F', '04'];
   final Set<String> hiddenSensors = <String>{};
   bool connected = false, busy = false;
+  String selectedDrivingProfile = 'SPORT';
   bool connectingBluetooth = false;
   bool readingDiagnosticCodes = false;
   String diagnosticProgress = '';
@@ -161,6 +162,215 @@ class _DashboardState extends State<Dashboard> {
     loadHistory();
     loadPanelPreferences();
     loadLayoutPreferences();
+    loadDrivingProfile();
+  }
+
+  Future<void> loadDrivingProfile() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString('driving_profile_v09');
+    const allowed = {'ECO', 'SPORT', 'NORMAL', 'ROAD', 'POWER', 'DIAGNOSTIC'};
+    if (!mounted || saved == null || !allowed.contains(saved)) return;
+    setState(() => selectedDrivingProfile = saved);
+  }
+
+  Future<void> selectDrivingProfile(String profile) async {
+    const allowed = {'ECO', 'SPORT', 'NORMAL', 'ROAD', 'POWER', 'DIAGNOSTIC'};
+    if (!allowed.contains(profile)) return;
+    setState(() => selectedDrivingProfile = profile);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('driving_profile_v09', profile);
+    await record('Perfil de monitoramento selecionado: $profile');
+  }
+
+  String _displayPid(String pid) => connected
+      ? (values[pid] ?? 'Aguardando leitura')
+      : 'Desconectado';
+
+  String _averageSpeed() {
+    if (speedSamples.isEmpty) return 'Indisponível';
+    final average = speedSamples.reduce((a, b) => a + b) / speedSamples.length;
+    return '${average.toStringAsFixed(1)} km/h';
+  }
+
+  Widget _profileMetric(String label, String value, IconData icon) => Container(
+    constraints: const BoxConstraints(minWidth: 125),
+    padding: const EdgeInsets.all(12),
+    decoration: BoxDecoration(
+      color: const Color(0xFF0D1B2B),
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: const Color(0xFF31516F))),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Icon(icon, color: const Color(0xFF55D7FF), size: 20),
+      const SizedBox(height: 7),
+      Text(value, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+      Text(label, style: const TextStyle(fontSize: 11, color: Colors.white60)),
+    ]),
+  );
+
+  Widget get drivingModeSelector => panel(child: Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Row(children: [
+        const Icon(Icons.sports_motorsports, color: Color(0xFF55D7FF)),
+        const SizedBox(width: 8),
+        const Expanded(child: Text('PERFIL DE CONDUÇÃO',
+          style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.2))),
+        Text(selectedDrivingProfile,
+          style: const TextStyle(color: Color(0xFF55D7FF), fontWeight: FontWeight.bold)),
+      ]),
+      const SizedBox(height: 12),
+      Wrap(spacing: 7, runSpacing: 7, children: [
+        for (final item in const [
+          ('ECO', Icons.eco),
+          ('SPORT', Icons.speed),
+          ('NORMAL', Icons.directions_car),
+          ('ROAD', Icons.route),
+          ('POWER', Icons.bolt),
+          ('DIAGNOSTIC', Icons.car_repair),
+        ])
+          ChoiceChip(
+            avatar: Icon(item.$2, size: 17,
+              color: selectedDrivingProfile == item.$1 ? Colors.black : const Color(0xFF8CCFFF)),
+            label: Text(item.$1),
+            selected: selectedDrivingProfile == item.$1,
+            selectedColor: const Color(0xFF55D7FF),
+            backgroundColor: const Color(0xFF13283D),
+            labelStyle: TextStyle(
+              color: selectedDrivingProfile == item.$1 ? Colors.black : Colors.white,
+              fontWeight: FontWeight.bold),
+            onSelected: (selected) {
+              if (selected) selectDrivingProfile(item.$1);
+            },
+          ),
+      ]),
+      const SizedBox(height: 8),
+      const Text('Os perfis alteram somente a visualização e a análise do aplicativo. '
+        'Não modificam mapas, acelerador, câmbio ou parâmetros da ECU.',
+        style: TextStyle(fontSize: 11, color: Colors.white60)),
+    ],
+  ));
+
+  Widget get gearMonitorPanel => panel(child: Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Row(children: [
+        const Icon(Icons.settings, color: Color(0xFF55D7FF)),
+        const SizedBox(width: 8),
+        const Expanded(child: Text('TRANSMISSÃO POWERSHIFT DPS6',
+          style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: .7))),
+        const Text('TCM', style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold)),
+      ]),
+      const SizedBox(height: 12),
+      Row(children: [
+        for (final gear in const ['P', 'R', 'N', 'D'])
+          Expanded(child: Container(
+            margin: const EdgeInsets.only(right: 6),
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0D1B2B),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFF38536D))),
+            child: Text(gear, textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900, color: Colors.white54)),
+          )),
+      ]),
+      const SizedBox(height: 12),
+      Row(children: [
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('POSIÇÃO', style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
+          const SizedBox(height: 3),
+          const Text('Indisponível', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+        ])),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('MARCHA ATUAL', style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
+          const SizedBox(height: 3),
+          const Text('—', style: TextStyle(fontSize: 27, fontWeight: FontWeight.w900)),
+        ])),
+      ]),
+      const SizedBox(height: 8),
+      const Text('A leitura real de PRND e da 1ª à 6ª marcha depende de dados proprietários do TCM. '
+        'O ELM327 atual ainda não tem um PID Ford validado para isso; nenhum valor será simulado.',
+        style: TextStyle(fontSize: 11, color: Colors.amberAccent)),
+    ],
+  ));
+
+  Widget get drivingProfileReadout {
+    final rpm = _displayPid('0C');
+    final speed = _displayPid('0D');
+    final temp = _displayPid('05');
+    final load = _displayPid('04');
+    final fuel = currentKml == null ? 'Indisponível*' : '${currentKml!.toStringAsFixed(1)} km/L*';
+    String title;
+    String subtitle;
+    List<Widget> metrics;
+    switch (selectedDrivingProfile) {
+      case 'ECO':
+        title = 'ECONOMIA E EFICIÊNCIA';
+        subtitle = 'Acompanhe carga, rotação e consumo estimado.';
+        metrics = [
+          _profileMetric('Consumo instantâneo', fuel, Icons.local_gas_station),
+          _profileMetric('Carga do motor', load, Icons.battery_charging_full),
+          _profileMetric('Rotação', rpm, Icons.speed),
+        ];
+        break;
+      case 'SPORT':
+        title = 'SPORT • DESEMPENHO';
+        subtitle = 'Painel esportivo com velocidade e conta-giros em destaque.';
+        metrics = [
+          _profileMetric('Velocidade', speed, Icons.speed),
+          _profileMetric('Rotação do motor', rpm, Icons.toll),
+          _profileMetric('Carga do motor', load, Icons.bolt),
+        ];
+        break;
+      case 'NORMAL':
+        title = 'CONDUÇÃO NORMAL';
+        subtitle = 'Visão equilibrada dos principais parâmetros.';
+        metrics = [
+          _profileMetric('Velocidade', speed, Icons.speed),
+          _profileMetric('Temperatura motor', temp, Icons.thermostat),
+          _profileMetric('Carga do motor', load, Icons.analytics),
+        ];
+        break;
+      case 'ROAD':
+        title = 'ROAD • VIAGEM';
+        subtitle = 'Indicadores da sessão e ritmo médio do percurso.';
+        metrics = [
+          _profileMetric('Distância estimada', '${tripKm.toStringAsFixed(1)} km', Icons.route),
+          _profileMetric('Velocidade média*', _averageSpeed(), Icons.speed),
+          _profileMetric('Consumo médio*',
+            estimatedLiters > 0 ? '${(tripKm / estimatedLiters).toStringAsFixed(1)} km/L' : 'Indisponível',
+            Icons.local_gas_station),
+        ];
+        break;
+      case 'POWER':
+        title = 'POWER • MONITORAMENTO';
+        subtitle = 'Resposta observável do motor, sem alterar a ECU.';
+        metrics = [
+          _profileMetric('Rotação', rpm, Icons.toll),
+          _profileMetric('Carga calculada', load, Icons.bolt),
+          _profileMetric('Velocidade', speed, Icons.speed),
+        ];
+        break;
+      default:
+        title = 'DIAGNOSTIC • ESTADO DO SISTEMA';
+        subtitle = 'Estado da conexão e disponibilidade de dados.';
+        metrics = [
+          _profileMetric('Conexão', connected ? 'ONLINE' : 'OFFLINE', Icons.bluetooth),
+          _profileMetric('PIDs detectados', supported.length.toString(), Icons.memory),
+          _profileMetric('DTCs nesta sessão', allCodes.length.toString(), Icons.warning_amber),
+        ];
+    }
+    return panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(title, style: const TextStyle(color: Color(0xFF55D7FF), fontWeight: FontWeight.w900, letterSpacing: 1)),
+      const SizedBox(height: 4),
+      Text(subtitle, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+      const SizedBox(height: 14),
+      Wrap(spacing: 9, runSpacing: 9, children: metrics),
+      if (selectedDrivingProfile == 'ECO' || selectedDrivingProfile == 'ROAD')
+        const Padding(padding: EdgeInsets.only(top: 10), child: Text(
+          '* Estimativa calculada a partir dos PIDs disponíveis; não equivale à medição na bomba.',
+          style: TextStyle(fontSize: 10, color: Colors.amberAccent))),
+    ]));
   }
 
   Future<void> loadLayoutPreferences() async {
@@ -719,6 +929,10 @@ class _DashboardState extends State<Dashboard> {
       ]),
     ),
     const SizedBox(height: 14),
+    drivingModeSelector,
+    drivingProfileReadout,
+    gearMonitorPanel,
+    const SizedBox(height: 6),
     Row(children: [
       const Expanded(child: Text('Painel de sensores',
         style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold))),
