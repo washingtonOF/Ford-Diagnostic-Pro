@@ -140,6 +140,9 @@ class _DashboardState extends State<Dashboard> {
   final Set<String> modulesResponded = {};
   bool readingModules = false;
   String moduleProgress = '';
+  final TextEditingController didController = TextEditingController();
+  String didModuleId = 'TCM';
+  String didResult = '';
   bool discovering = false;
   final sessionReadings = <String>[];
   final List<double> speedSamples = [];
@@ -471,6 +474,45 @@ class _DashboardState extends State<Dashboard> {
     }
   }
 
+  /// Explorador de DID: le um identificador UDS (servico 22, somente
+  /// leitura) do modulo escolhido e mostra os bytes brutos. Serve para
+  /// descobrir, no teste real, qual DID traz a marcha atual do TCM e
+  /// outros dados proprietarios Ford: o byte que acompanhar a marcha
+  /// durante a rodagem e o candidato.
+  Future<void> readDid() async {
+    if (!connected || busy || discovering) return;
+    final did = didController.text.trim().toUpperCase();
+    if (!RegExp(r'^[0-9A-F]{4}$').hasMatch(did)) {
+      setState(() => didResult = 'Informe um DID de 4 digitos hexadecimais, ex.: F190.');
+      return;
+    }
+    final module = uds.hsCanModules.firstWhere((m) => m.id == didModuleId);
+    setState(() => busy = true);
+    try {
+      await pausePolling();
+      await obd.command('AT SH ${module.txId}');
+      await obd.command('AT CRA ${module.rxId}');
+      final raw = await obd.command('22$did');
+      final bytes = v08.elmPayloadBytes(raw);
+      final hex = bytes
+          .map((b) => b.toRadixString(16).toUpperCase().padLeft(2, '0'))
+          .join(' ');
+      if (!mounted) return;
+      setState(() => didResult = bytes.isEmpty
+          ? '${module.id} DID $did: sem resposta (${raw.trim()})'
+          : '${module.id} DID $did: $hex');
+      await record('DID ${module.id} $did | bruto: ${raw.trim()}');
+    } catch (e) { report(e); }
+    finally {
+      try {
+        await obd.command('AT AR');
+        await obd.command('AT SH 7DF');
+      } catch (_) {}
+      if (mounted) setState(() => busy = false);
+      resumePolling();
+    }
+  }
+
   Future<void> scan() async {
     try {
       final found = await obd.paired();
@@ -697,7 +739,12 @@ class _DashboardState extends State<Dashboard> {
     await obd.disconnect();
     if (mounted) setState(() { connected = false; status = 'Desconectado'; });
   }
-  @override void dispose() { timer?.cancel(); obd.disconnect(); super.dispose(); }
+  @override void dispose() {
+    timer?.cancel();
+    didController.dispose();
+    obd.disconnect();
+    super.dispose();
+  }
   Widget sectionTitle(String title, IconData icon) => Padding(
     padding: const EdgeInsets.only(top: 18, bottom: 8),
     child: Row(children: [Icon(icon, color: const Color(0xFF38C7FF)),
@@ -1160,6 +1207,45 @@ class _DashboardState extends State<Dashboard> {
                 subtitle: Text(dtc.description),
               ),
         ],
+    ])),
+    sectionTitle('Explorador de DID (descoberta)', Icons.search),
+    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('Leitura UDS somente leitura (serviço 22) para descobrir '
+        'dados proprietários Ford, como a marcha real do TCM. '
+        'Exemplo seguro para testar a comunicação: DID F190 (VIN) no PCM.',
+        style: TextStyle(color: Colors.white70, fontSize: 12)),
+      const SizedBox(height: 12),
+      Row(children: [
+        DropdownButton<String>(
+          value: didModuleId,
+          items: [
+            for (final m in uds.hsCanModules)
+              DropdownMenuItem(value: m.id, child: Text(m.id)),
+          ],
+          onChanged: (value) =>
+              setState(() => didModuleId = value ?? didModuleId),
+        ),
+        const SizedBox(width: 12),
+        Expanded(child: TextField(
+          controller: didController,
+          textCapitalization: TextCapitalization.characters,
+          decoration: const InputDecoration(
+            labelText: 'DID (4 hex)',
+            hintText: 'F190',
+            border: OutlineInputBorder(),
+          ),
+        )),
+        const SizedBox(width: 12),
+        FilledButton(
+          onPressed: connected && !busy && !polling && !discovering
+              ? readDid : null,
+          child: const Text('Ler')),
+      ]),
+      if (didResult.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        SelectableText(didResult,
+          style: const TextStyle(fontFamily: 'monospace')),
+      ],
     ])),
     sectionTitle('PowerShift DPS6 / TCM', Icons.settings),
     panel(child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
