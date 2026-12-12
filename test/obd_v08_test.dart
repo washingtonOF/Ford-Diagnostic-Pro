@@ -60,7 +60,6 @@ void main() {
   });
 
   test('Ignora ISO-TP First Frame incompleto para PID', () {
-    // First Frame: o payload continua em quadros seguintes. Não decodificar.
     expect(mafGramsPerSecond('7E8 10 08 41 10 01 F4'), isNull);
   });
   test('Ignora ISO-TP Consecutive Frame isolado para PID', () {
@@ -71,5 +70,15 @@ void main() {
   });
   test('PID valido em single frame CAN continua sendo lido', () {
     expect(mafGramsPerSecond('7E8 04 41 10 01 F4'), 5);
+  });
+  test('Ignora single frame CAN com comprimento anunciado maior que payload', () {
+    expect(parseDtcResponse('7E8 08 43 08 05', '03'), isEmpty);
+    expect(mafGramsPerSecond('7E8 06 41 10 01 F4'), isNull);
+  });
+  test('Aceita cabecalho CAN estendido de 29 bits', () {
+    expect(mafGramsPerSecond('18DAF110 04 41 10 01 F4'), 5);
+  });
+  test('Ignora resposta PID truncada', () {
+    expect(mafGramsPerSecond('41 10 01'), isNull);
   });
 }
