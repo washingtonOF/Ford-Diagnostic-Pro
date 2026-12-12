@@ -186,6 +186,11 @@ class _DashboardState extends State<Dashboard> {
   Map<String, double?> lastGoodValues = {};
   final List<double> speedSamples = [];
   final List<double> temperatureSamples = [];
+  final List<double> rpmSamples = [];
+  final List<double> voltageSamples = [];
+  final Map<String, String> moduleInfo = {};
+  final List<String> didScanResults = [];
+  String didScanProgress = '';
   DateTime? lastTripSample;
   double tripKm = 0;
   double estimatedLiters = 0;
@@ -574,6 +579,48 @@ class _DashboardState extends State<Dashboard> {
     }
   }
 
+  /// Identificacao dos modulos (somente leitura): estrategia, calibracao
+  /// e numero de serie via DIDs padrao F188, F10A e F18C.
+  Future<void> readModuleInfo() async {
+    if (!connected || busy || discovering) return;
+    setState(() => busy = true);
+    try {
+      await pausePolling();
+      const dids = {'F188': 'Estrategia', 'F10A': 'Calibracao', 'F18C': 'Serie'};
+      for (final module in uds.hsCanModules) {
+        await obd.command('AT SH ${module.txId}');
+        await obd.command('AT CRA ${module.rxId}');
+        await obd.command('1003');
+        for (final entry in dids.entries) {
+          final raw = await obd.command('22${entry.key}');
+          final bytes = v08.elmPayloadBytes(raw);
+          final text = bytes.length > 3
+              ? String.fromCharCodes(
+                  bytes.sublist(3).where((b) => b >= 32 && b < 127)).trim()
+              : '';
+          await record('Info ${module.id} ${entry.key} | bruto: ${raw.trim()}');
+          if (text.isNotEmpty && mounted) {
+            setState(() =>
+                moduleInfo['${module.id} ${entry.value}'] = text);
+          }
+        }
+      }
+      if (mounted) {
+        setState(() => status = moduleInfo.isEmpty
+            ? 'Modulos nao informaram identificacao'
+            : 'Identificacao dos modulos lida');
+      }
+    } catch (e) { report(e); }
+    finally {
+      try {
+        await obd.command('AT AR');
+        await obd.command('AT SH 7DF');
+      } catch (_) {}
+      if (mounted) setState(() => busy = false);
+      resumePolling();
+    }
+  }
+
   /// Apaga as falhas armazenadas no PCM e no TCM via UDS (servico 14),
   /// com sessao estendida. Nao apaga codigo permanente de emissoes: ele
   /// so sai apos o carro rodar e os monitores confirmarem a correcao.
@@ -645,6 +692,59 @@ class _DashboardState extends State<Dashboard> {
         await obd.command('AT SH 7DF');
       } catch (_) {}
       if (mounted) setState(() => busy = false);
+      resumePolling();
+    }
+  }
+
+  /// Varredura somente leitura de DIDs candidatos no modulo escolhido,
+  /// com sessao estendida. Registra quais respondem para a proxima etapa
+  /// (correlacionar o byte que muda com a marcha, andando).
+  Future<void> scanDids() async {
+    if (!connected || busy || discovering) return;
+    final module = uds.hsCanModules.firstWhere((m) => m.id == didModuleId);
+    const candidates = [
+      '0200', '0201', '0202', '0300', '0400', '0500', '0600', '0700',
+      '0800', '0900', '0A00', '0B00', '0C00', '0D00', '0E00', '0F00',
+      '1000', '1100', '1200', '1300', '1400', '1500', '1600', '1700',
+      '1800', '1900', '1A00', '1B00', '1C00', '1D00', '1E00', '1F00',
+      '2000', '2100', '2200', '2300', '2400', '2500', '2600', '2700',
+      '2800', '2900', '2A00', '2B00', '2C00', '2D00', '2E00', '2F00',
+    ];
+    setState(() { busy = true; didScanResults.clear(); });
+    try {
+      await pausePolling();
+      await obd.command('AT SH ${module.txId}');
+      await obd.command('AT CRA ${module.rxId}');
+      await obd.command('1003');
+      for (var i = 0; i < candidates.length; i++) {
+        final did = candidates[i];
+        if (mounted) {
+          setState(() => didScanProgress =
+              'Testando $did (${i + 1}/${candidates.length})...');
+        }
+        final raw = await obd.command('22$did');
+        final bytes = v08.elmPayloadBytes(raw);
+        final accepted = bytes.length >= 3 && bytes[0] == 0x62;
+        await record('Varredura ${module.id} $did | bruto: ${raw.trim()}');
+        if (accepted && mounted) {
+          final hex = bytes
+              .map((b) => b.toRadixString(16).toUpperCase().padLeft(2, '0'))
+              .join(' ');
+          setState(() => didScanResults.add('$did: $hex'));
+        }
+      }
+      if (mounted) {
+        setState(() => status = didScanResults.isEmpty
+            ? 'Varredura ${module.id}: nenhum DID novo respondeu'
+            : 'Varredura ${module.id}: ${didScanResults.length} DIDs responderam');
+      }
+    } catch (e) { report(e); }
+    finally {
+      try {
+        await obd.command('AT AR');
+        await obd.command('AT SH 7DF');
+      } catch (_) {}
+      if (mounted) setState(() { busy = false; didScanProgress = ''; });
       resumePolling();
     }
   }
@@ -847,6 +947,24 @@ class _DashboardState extends State<Dashboard> {
       const SnackBar(content: Text('Histórico copiado. Cole em um arquivo ou mensagem.')));
   }
 
+  /// Copia as ultimas leituras ao vivo em CSV (planilha).
+  Future<void> copyLiveCsv() async {
+    final lists = [rpmSamples, speedSamples, temperatureSamples, voltageSamples];
+    final rows = lists.map((l) => l.length).reduce(math.max);
+    if (rows == 0) return;
+    String cell(List<double> l, int i) =>
+        i < l.length ? l[i].toStringAsFixed(2) : '';
+    final buffer = StringBuffer('amostra,rpm,velocidade_kmh,temperatura_c,tensao_v\n');
+    for (var i = 0; i < rows; i++) {
+      buffer.writeln('$i,${cell(rpmSamples, i)},${cell(speedSamples, i)},'
+          '${cell(temperatureSamples, i)},${cell(voltageSamples, i)}');
+    }
+    await Clipboard.setData(ClipboardData(text: buffer.toString()));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Dados ao vivo copiados em CSV.')));
+  }
+
   Future<void> connect(String address) async {
     if (busy) return;
     lastAddress = address;
@@ -891,6 +1009,16 @@ class _DashboardState extends State<Dashboard> {
       if (temp != null) {
         temperatureSamples.add(temp);
         if (temperatureSamples.length > 60) temperatureSamples.removeAt(0);
+      }
+      final rpmNow = values['0C'];
+      if (rpmNow != null) {
+        rpmSamples.add(rpmNow);
+        if (rpmSamples.length > 60) rpmSamples.removeAt(0);
+      }
+      final voltNow = values['42'];
+      if (voltNow != null) {
+        voltageSamples.add(voltNow);
+        if (voltageSamples.length > 60) voltageSamples.removeAt(0);
       }
       fuelPercent = supported.contains('2F')
           ? v08.fuelLevelPercent(await obd.command('012F')) : null;
@@ -1766,6 +1894,17 @@ class _DashboardState extends State<Dashboard> {
             ? clearModuleDtcs : null,
         icon: const Icon(Icons.delete_outline),
         label: const Text('Apagar falhas dos módulos (PCM e TCM)')),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: connected && !busy && !polling && !discovering
+            ? readModuleInfo : null,
+        icon: const Icon(Icons.badge_outlined),
+        label: const Text('Identificacao dos modulos HS-CAN')),
+      for (final entry in moduleInfo.entries) ...[
+        const SizedBox(height: 4),
+        SelectableText('${entry.key}: ${entry.value}',
+          style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
+      ],
       if (readingModules) ...[
         const SizedBox(height: 12),
         const LinearProgressIndicator(),
@@ -1876,10 +2015,35 @@ class _DashboardState extends State<Dashboard> {
               ? readDid : null,
           child: const Text('Ler')),
       ]),
+      const SizedBox(height: 8),
+      Wrap(spacing: 8, runSpacing: 8, children: [
+        for (final quick in ['F190', 'F188', 'F10A', 'F18C', 'F40C', 'F40D'])
+          ActionChip(
+            label: Text(quick),
+            onPressed: () => setState(() => didController.text = quick),
+          ),
+      ]),
       if (didResult.isNotEmpty) ...[
         const SizedBox(height: 12),
         SelectableText(didResult,
           style: const TextStyle(fontFamily: 'monospace')),
+      ],
+      const SizedBox(height: 12),
+      OutlinedButton.icon(
+        onPressed: connected && !busy && !polling && !discovering
+            ? scanDids : null,
+        icon: const Icon(Icons.radar_outlined),
+        label: const Text('Varredura de DIDs do modulo (somente leitura)')),
+      if (didScanProgress.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        const LinearProgressIndicator(),
+        const SizedBox(height: 4),
+        Text(didScanProgress),
+      ],
+      for (final result in didScanResults) ...[
+        const SizedBox(height: 4),
+        SelectableText(result,
+          style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
       ],
     ])),
     sectionTitle('PowerShift DPS6 / TCM', Icons.settings),
@@ -1919,6 +2083,11 @@ class _DashboardState extends State<Dashboard> {
         onPressed: history.isEmpty ? null : copyHistory,
         icon: const Icon(Icons.copy_all),
         label: const Text('Copiar histórico para exportar')),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: copyLiveCsv,
+        icon: const Icon(Icons.table_chart_outlined),
+        label: const Text('Copiar dados ao vivo (CSV)')),
       const SizedBox(height: 8),
       Text('${history.length} registros armazenados neste aparelho'),
       const SizedBox(height: 8),
@@ -1961,6 +2130,16 @@ class _DashboardState extends State<Dashboard> {
         icon: const Icon(Icons.restart_alt),
         label: const Text('Zerar estatísticas da viagem')),
       const SizedBox(height: 12),
+      OutlinedButton.icon(
+        onPressed: () => setState(() {
+          speedSamples.clear();
+          temperatureSamples.clear();
+          rpmSamples.clear();
+          voltageSamples.clear();
+        }),
+        icon: const Icon(Icons.restart_alt),
+        label: const Text('Zerar graficos')),
+      const SizedBox(height: 8),
       const Text('Velocidade • últimas 60 leituras'),
       if (speedSamples.length >= 2)
         Text('mín ${speedSamples.reduce(math.min).round()} • máx ${speedSamples.reduce(math.max).round()} km/h',
@@ -1974,6 +2153,20 @@ class _DashboardState extends State<Dashboard> {
           style: const TextStyle(fontSize: 12, color: Colors.white60)),
       SizedBox(height: 100, child: CustomPaint(
         painter: _V08LinePainter(temperatureSamples), child: const SizedBox.expand())),
+      const SizedBox(height: 8),
+      const Text('Rotacao do motor • ultimas 60 leituras'),
+      if (rpmSamples.length >= 2)
+        Text('min ${rpmSamples.reduce(math.min).round()} • max ${rpmSamples.reduce(math.max).round()} rpm',
+          style: const TextStyle(fontSize: 12, color: Colors.white60)),
+      SizedBox(height: 100, child: CustomPaint(
+        painter: _V08LinePainter(rpmSamples), child: const SizedBox.expand())),
+      const SizedBox(height: 8),
+      const Text('Tensao da bateria • ultimas 60 leituras'),
+      if (voltageSamples.length >= 2)
+        Text('min ${voltageSamples.reduce(math.min).toStringAsFixed(1)} • max ${voltageSamples.reduce(math.max).toStringAsFixed(1)} V',
+          style: const TextStyle(fontSize: 12, color: Colors.white60)),
+      SizedBox(height: 100, child: CustomPaint(
+        painter: _V08LinePainter(voltageSamples), child: const SizedBox.expand())),
     ],
   ));
 
