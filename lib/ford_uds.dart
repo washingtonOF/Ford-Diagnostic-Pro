@@ -59,7 +59,7 @@ List<ModuleDtc> parseUdsDtcResponse(String raw, String moduleId) {
   if (start < 0 || start + 2 >= bytes.length) return [];
   final result = <ModuleDtc>[];
   // Apos 59 02 vem a mascara de disponibilidade de status (1 byte).
-  for (var i = start + 3; i + 3 < bytes.length; i += 4) {
+  for (var i = start + 3; i + 2 < bytes.length; i += 4) {
     final word = bytes[i] * 256 + bytes[i + 1];
     if (word == 0) continue;
     final prefix = 'PCBU'[(word >> 14) & 3];
@@ -67,8 +67,11 @@ List<ModuleDtc> parseUdsDtcResponse(String raw, String moduleId) {
     final suffix =
         (word & 0x0FFF).toRadixString(16).toUpperCase().padLeft(3, '0');
     final code = '$prefix$digit$suffix';
-    result.add(ModuleDtc(
-        moduleId, code, bytes[i + 2], bytes[i + 3], descriptionForDtc(code)));
+    // Registro completo: codigo(2) + subtipo(1) + status(1). Alguns
+    // modulos Ford respondem so codigo(2) + status(1) no ultimo registro.
+    final hasSubtype = i + 3 < bytes.length;
+    result.add(ModuleDtc(moduleId, code, hasSubtype ? bytes[i + 2] : 0,
+        hasSubtype ? bytes[i + 3] : bytes[i + 2], descriptionForDtc(code)));
   }
   return result;
 }
