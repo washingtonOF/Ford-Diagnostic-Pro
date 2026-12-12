@@ -65,3 +65,12 @@ Crie o repositório vazio no GitHub antes de executar `git push`; substitua `SEU
 
 ## V0.4 — catálogo Ford e roteiro de implementação avançada
 O aplicativo agora lista módulos Ford como **catálogo planejado** (não como módulos detectados). Consulte `docs/ARQUITETURA_FORD.md` para os requisitos técnicos de diagnóstico avançado. O acesso TCM/ABS/BCM ainda não foi implementado; esta versão não equivale ao FORScan.
+
+
+## V0.9 — perfis esportivos e monitor da transmissão
+- Painel de condução com perfis ECO, SPORT, NORMAL, ROAD, POWER e DIAGNOSTIC; a seleção é salva localmente.
+- Indicadores de cada perfil usam apenas PIDs genéricos efetivamente lidos e estimativas já disponíveis no app.
+- Interface visual PRND e indicador 1ª–6ª adicionados como estrutura de monitoramento; **posição e marcha real ainda não são lidas** porque a comunicação proprietária TCM/DPS6 e os PIDs Ford não foram implementados/validados.
+- Os perfis não alteram ECU, acelerador ou estratégia de troca de marchas. São modos de visualização/telemetria.
+- A DPS6 não possui sensor de temperatura da transmissão conforme documentação Ford; esse valor não será inventado nem exibido como leitura real.
+- Ver `docs/V09_STATUS.md` para limites e próximos passos.
