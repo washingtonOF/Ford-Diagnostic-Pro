@@ -1241,13 +1241,6 @@ class _DashboardState extends State<Dashboard> {
         border: Border.all(color: const Color(0xFF3179A6)),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        if (showVehicleBanner)
-          ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(23)),
-            child: Image.asset('assets/images/ford_diagnostic_banner.png',
-              width: double.infinity, height: 172, fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const SizedBox(height: 100,
-                child: Center(child: Icon(Icons.directions_car, size: 65))))),
         Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Text('SEU VEÍCULO', style: TextStyle(
@@ -1874,10 +1867,10 @@ class _DashboardState extends State<Dashboard> {
       padding: const EdgeInsets.all(16),
       children: [
       if (selectedTab == 0) ...[
-        overview,
         if (showGauges) gaugesPanel,
         if (showGear) gearIndicator,
         if (showHealth) healthPanel,
+        overview,
         v08Shortcuts,
         if (showTrip) tripStats,
         v08Artwork,
