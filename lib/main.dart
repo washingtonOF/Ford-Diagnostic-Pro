@@ -571,25 +571,36 @@ class _DashboardState extends State<Dashboard> {
   }
 
   /// Pop-ups de aviso: cada condicao avisa uma vez por sessao.
+  bool alertDialogOpen = false;
   void checkAlerts() {
-    if (!mounted || !connected) return;
+    if (!mounted || !connected || alertDialogOpen) return;
     final temp = values['05'];
     final voltage = values['42'];
     void alert(String key, String title, String body) {
-      if (shownAlerts.contains(key)) return;
+      if (shownAlerts.contains(key) || alertDialogOpen) return;
       shownAlerts.add(key);
-      showDialog<void>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Text(title),
-          content: Text(body),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Entendi')),
-          ],
-        ),
-      );
+      alertDialogOpen = true;
+      // Adia para depois do frame atual: abrir dialogo durante a
+      // construcao da tela gera erro de InheritedWidget (tela vermelha).
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) {
+          alertDialogOpen = false;
+          return;
+        }
+        await showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(title),
+            content: Text(body),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('Entendi')),
+            ],
+          ),
+        );
+        alertDialogOpen = false;
+      });
       record('Aviso exibido: $title - $body');
     }
     if (temp != null && temp >= 105) {
