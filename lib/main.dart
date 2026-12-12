@@ -551,6 +551,8 @@ class _DashboardState extends State<Dashboard> {
       await pausePolling();
       await obd.command('AT SH ${module.txId}');
       await obd.command('AT CRA ${module.rxId}');
+      // Sessao estendida UDS: muitos dados Ford so respondem nela.
+      final session = await obd.command('1003');
       final raw = await obd.command('22$did');
       final bytes = v08.elmPayloadBytes(raw);
       final hex = bytes
@@ -560,7 +562,82 @@ class _DashboardState extends State<Dashboard> {
       setState(() => didResult = bytes.isEmpty
           ? '${module.id} DID $did: sem resposta (${raw.trim()})'
           : '${module.id} DID $did: $hex');
-      await record('DID ${module.id} $did | bruto: ${raw.trim()}');
+      await record('DID ${module.id} $did | sessao: ${session.trim()} | bruto: ${raw.trim()}');
+    } catch (e) { report(e); }
+    finally {
+      try {
+        await obd.command('AT AR');
+        await obd.command('AT SH 7DF');
+      } catch (_) {}
+      if (mounted) setState(() => busy = false);
+      resumePolling();
+    }
+  }
+
+  /// Apaga as falhas armazenadas no PCM e no TCM via UDS (servico 14),
+  /// com sessao estendida. Nao apaga codigo permanente de emissoes: ele
+  /// so sai apos o carro rodar e os monitores confirmarem a correcao.
+  /// Exige carro parado e motor desligado, com confirmacao do usuario.
+  Future<void> clearModuleDtcs() async {
+    if (!connected || busy || discovering) return;
+    setState(() => busy = true);
+    try {
+      await pausePolling();
+      final rawSpeed = await obd.command('010D');
+      final speedData = obdData(rawSpeed, '41', '0D');
+      if (speedData == null || byteAt(speedData, 0) != 0) {
+        throw StateError('Limpeza bloqueada: velocidade zero nao confirmada.');
+      }
+      final rpmRaw = await obd.command('010C');
+      final rpmData = obdData(rpmRaw, '41', '0C');
+      final rpmA = rpmData == null ? null : byteAt(rpmData, 0);
+      final rpmB = rpmData == null ? null : byteAt(rpmData, 2);
+      if (rpmA == null || rpmB == null || rpmA * 256 + rpmB != 0) {
+        throw StateError('Limpeza bloqueada: motor desligado nao confirmado pelo RPM.');
+      }
+      if (!mounted) return;
+      final approved = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Apagar falhas dos modulos?'),
+          content: const Text('Envia o comando UDS 14 para PCM e TCM, com o carro '
+            'parado, ignicao ligada e motor desligado. Apaga falhas confirmadas e '
+            'pendentes e a luz do painel, se a falha nao estiver ativa. Codigo '
+            'permanente so sai depois que o carro rodar sem a falha voltar. '
+            'Nao corrige o defeito. Confirmar?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Apagar falhas')),
+          ],
+        ),
+      );
+      if (approved != true) return;
+      final results = <String>[];
+      for (final module in uds.hsCanModules
+          .where((m) => m.id == 'PCM' || m.id == 'TCM')) {
+        await obd.command('AT SH ${module.txId}');
+        await obd.command('AT CRA ${module.rxId}');
+        final session = await obd.command('1003');
+        final raw = await obd.command('14FFFFFF');
+        await record('Limpeza ${module.id} UDS 14 | sessao: ${session.trim()} '
+            '| bruto: ${raw.trim()}');
+        final ok = raw.toUpperCase().contains('54');
+        results.add('${module.id}: ${ok ? 'apagado' : 'sem confirmacao (${raw.trim()})'}');
+        // Rele as falhas do modulo para confirmar o resultado na tela.
+        final check = await obd.command('1902FF');
+        await record('Modulo ${module.id} UDS 19 pos-limpeza | bruto: ${check.trim()}');
+        if (uds.udsModuleResponded(check) && mounted) {
+          setState(() {
+            modulesResponded.add(module.id);
+            moduleDtcs[module.id] =
+                uds.parseUdsDtcResponse(check, module.id);
+          });
+        }
+      }
+      if (!mounted) return;
+      setState(() => status = 'Limpeza dos modulos: ${results.join(' • ')}');
     } catch (e) { report(e); }
     finally {
       try {
@@ -1683,6 +1760,12 @@ class _DashboardState extends State<Dashboard> {
             ? readModuleDtcs : null,
         icon: const Icon(Icons.hub_outlined),
         label: const Text('Ler falhas dos módulos')),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: connected && !busy && !polling && !discovering
+            ? clearModuleDtcs : null,
+        icon: const Icon(Icons.delete_outline),
+        label: const Text('Apagar falhas dos módulos (PCM e TCM)')),
       if (readingModules) ...[
         const SizedBox(height: 12),
         const LinearProgressIndicator(),
