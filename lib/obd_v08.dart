@@ -26,8 +26,8 @@ List<int> _elmBytes(String rawLine) {
   var line = rawLine.trim().toUpperCase();
   if (line.isEmpty || line.contains('NO DATA') || line.contains('SEARCHING') ||
       line.contains('STOPPED') || line.contains('ERROR') || line == '?') return [];
-  line = line.replaceFirst(RegExp(r'^\d+:\s*'), '');
-  final parts = line.split(RegExp(r'\s+'));
+  line = line.replaceFirst(RegExp(r'^\\d+:\\s*'), '');
+  final parts = line.split(RegExp(r'\\s+'));
   if (parts.isNotEmpty && RegExp(r'^[0-9A-F]{3}$|^[0-9A-F]{8}$').hasMatch(parts.first)) {
     parts.removeAt(0); // CAN header, e.g. 7E8 or 18DAF110
   }
@@ -46,18 +46,22 @@ List<int> _elmBytes(String rawLine) {
   return bytes;
 }
 
+/// Quadros ISO-TP First Frame/Consecutive Frame não podem ser interpretados
+/// isoladamente: o payload precisa ser remontado antes de decodificar PIDs.
+bool _isIsoTpSegment(List<int> bytes) =>
+    bytes.isNotEmpty && bytes[0] >= 0x10 && bytes[0] <= 0x2F;
+
+/// Valida e extrai códigos DTC das respostas OBD-II dos modos 03, 07 e 0A.
 List<DiagnosticCode> parseDtcResponse(String raw, String mode) {
   final service = {'03': 0x43, '07': 0x47, '0A': 0x4A}[mode];
   if (service == null) throw ArgumentError.value(mode, 'mode');
   final status = {'03': 'Confirmado', '07': 'Pendente', '0A': 'Permanente'}[mode]!;
   final found = <String>{};
-  for (final line in raw.split(RegExp(r'[\r\n>]+'))) {
+  for (final line in raw.split(RegExp(r'[\\r\\n>]+'))) {
     final bytes = _elmBytes(line);
-    if (bytes.isEmpty) continue;
+    if (bytes.isEmpty || _isIsoTpSegment(bytes)) continue;
     final start = bytes.indexOf(service);
     if (start < 0) continue;
-    // Do not decode multi-frame ISO-TP as individual DTCs.
-    if (bytes[0] >= 0x10 && bytes[0] <= 0x2F && start > 0) continue;
     for (var i = start + 1; i + 1 < bytes.length; i += 2) {
       final word = bytes[i] * 256 + bytes[i + 1];
       if (word == 0) continue;
@@ -71,8 +75,10 @@ List<DiagnosticCode> parseDtcResponse(String raw, String mode) {
 }
 
 List<int>? _pidData(String raw, int pid, int length) {
-  for (final line in raw.split(RegExp(r'[\r\n>]+'))) {
+  if (length <= 0) return null;
+  for (final line in raw.split(RegExp(r'[\\r\\n>]+'))) {
     final bytes = _elmBytes(line);
+    if (bytes.isEmpty || _isIsoTpSegment(bytes)) continue;
     for (var i = 0; i + 1 + length < bytes.length; i++) {
       if (bytes[i] == 0x41 && bytes[i + 1] == pid) {
         return bytes.sublist(i + 2, i + 2 + length);
