@@ -599,7 +599,7 @@ class _DashboardState extends State<Dashboard> {
       final approved = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Apagar falhas dos modulos?'),
+          title: const Text('ATENCAO: apagar falhas dos modulos?'),
           content: const Text('Envia o comando UDS 14 para PCM e TCM, com o carro '
             'parado, ignicao ligada e motor desligado. Apaga falhas confirmadas e '
             'pendentes e a luz do painel, se a falha nao estiver ativa. Codigo '
@@ -1792,6 +1792,56 @@ class _DashboardState extends State<Dashboard> {
                 subtitle: Text(dtc.description),
               ),
         ],
+    ])),
+    sectionTitle('Funcoes de servico', Icons.build_outlined),
+    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.amber.withValues(alpha: 0.15),
+          border: Border.all(color: Colors.amber),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(Icons.warning_amber_rounded, color: Colors.amber),
+          SizedBox(width: 10),
+          Expanded(child: Text(
+            'ATENCAO: funcoes de servico escrevem nos modulos do carro. '
+            'Use somente com o carro parado, freio de estacionamento acionado, '
+            'bateria boa e sem falha ativa. Nao desligue a ignicao nem '
+            'desconecte o adaptador durante um procedimento. '
+            'Aprendizado de embreagem interrompido pode deixar o cambio '
+            'pior ate o procedimento ser concluido.',
+            style: TextStyle(fontWeight: FontWeight.bold))),
+        ]),
+      ),
+      const SizedBox(height: 12),
+      const Text('Antes de qualquer funcao:', style: TextStyle(fontWeight: FontWeight.bold)),
+      const Text('1. Carro parado em local plano, alavanca em P e freio acionado.'),
+      const Text('2. Motor desligado e ignicao ligada, salvo quando o procedimento pedir o contrario.'),
+      const Text('3. Bateria acima de 12 V e adaptador bem encaixado.'),
+      const Text('4. Leia e guarde as falhas antes de apagar qualquer coisa.'),
+      const SizedBox(height: 12),
+      OutlinedButton.icon(
+        onPressed: connected && !busy && !polling && !discovering
+            ? clearModuleDtcs : null,
+        icon: const Icon(Icons.delete_outline),
+        label: const Text('Apagar falhas dos modulos (PCM e TCM)')),
+      const SizedBox(height: 8),
+      const OutlinedButton.icon(
+        onPressed: null,
+        icon: Icon(Icons.restart_alt),
+        label: Text('Reset KAM do TCM (em pesquisa)')),
+      const SizedBox(height: 8),
+      const OutlinedButton.icon(
+        onPressed: null,
+        icon: Icon(Icons.school_outlined),
+        label: Text('Aprendizado adaptativo da embreagem (em pesquisa)')),
+      const SizedBox(height: 8),
+      const Text('Reset KAM e aprendizado adaptativo ficam desativados ate '
+        'os codigos internos Ford serem confirmados com seguranca. '
+        'Nenhum comando de rotina e enviado por chute.',
+        style: TextStyle(color: Colors.white60, fontSize: 12)),
     ])),
     sectionTitle('Explorador de DID (descoberta)', Icons.search),
     panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
