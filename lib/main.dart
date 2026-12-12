@@ -274,6 +274,23 @@ class _DashboardState extends State<Dashboard> {
               style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900, color: Colors.white54)),
           )),
       ]),
+      const SizedBox(height: 10),
+      const Text('INDICADOR DE MARCHAS', style: TextStyle(
+        fontSize: 10, color: Colors.white54, letterSpacing: 1)),
+      const SizedBox(height: 6),
+      Row(children: [
+        for (final gear in const ['1', '2', '3', '4', '5', '6'])
+          Expanded(child: Container(
+            margin: const EdgeInsets.only(right: 5),
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0D1B2B),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFF38536D))),
+            child: Text(gear, textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white38)),
+          )),
+      ]),
       const SizedBox(height: 12),
       Row(children: [
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -336,7 +353,7 @@ class _DashboardState extends State<Dashboard> {
         subtitle = 'Indicadores da sessão e ritmo médio do percurso.';
         metrics = [
           _profileMetric('Distância estimada', '${tripKm.toStringAsFixed(1)} km', Icons.route),
-          _profileMetric('Velocidade média*', _averageSpeed(), Icons.speed),
+          _profileMetric('Média das últimas 60 leituras', _averageSpeed(), Icons.speed),
           _profileMetric('Consumo médio*',
             estimatedLiters > 0 ? '${(tripKm / estimatedLiters).toStringAsFixed(1)} km/L' : 'Indisponível',
             Icons.local_gas_station),
