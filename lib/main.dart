@@ -259,7 +259,6 @@ class _DashboardState extends State<Dashboard> {
     final neutralConfirmed = gear == 0;
     final forwardGearConfirmed = gear != null && gear >= 2 && gear <= 6;
     final firstOrReverseAmbiguous = gear == 1;
-    final gearAvailable = gear != null && gear >= 0 && gear <= 6;
 
     Widget gearChip(String label, {required bool active, bool warning = false}) =>
       Expanded(child: Container(
@@ -312,9 +311,9 @@ class _DashboardState extends State<Dashboard> {
         const SizedBox(height: 6),
         Row(children: [
           for (var n = 1; n <= 6; n++)
-            gearChip('$n',
-              active: gear == n && n != 1,
-              warning: false),
+            gearChip(n == 1 ? '1*' : '$n',
+              active: gear == n,
+              warning: n == 1),
         ]),
         const SizedBox(height: 12),
         Row(children: [
