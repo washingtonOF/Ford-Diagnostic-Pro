@@ -38,8 +38,12 @@ List<int> _elmBytes(String rawLine) {
     bytes.add(int.parse(hex.substring(i, i + 2), radix: 16));
   }
   // CAN ISO-TP single frame: 04 43 01 33 00
-  if (bytes.length > 2 && bytes[0] <= 7 && bytes[1] >= 0x40 && bytes[1] <= 0x4F) {
-    final length = bytes[0];
+  // ISO-TP Single Frame: o nibble alto do PCI deve ser zero.
+  // O nibble baixo informa o tamanho do payload após o PCI.
+  // Comprimento estendido (PCI 00) não é suportado neste parser.
+  if (bytes.length > 1 && (bytes[0] & 0xF0) == 0x00 &&
+      bytes[1] >= 0x40 && bytes[1] <= 0x4F) {
+    final length = bytes[0] & 0x0F;
     if (length == 0 || length > bytes.length - 1) return [];
     return bytes.sublist(1, length + 1);
   }
