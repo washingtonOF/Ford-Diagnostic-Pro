@@ -36,6 +36,23 @@ void main() {
     expect(fuelLitersPerHour(null, FuelType.gasoline), isNull);
     expect(instantaneousKmPerLiter(0, null), isNull);
   });
+
+  test('PID 01A4 decodifica marcha e relacao quando suportado', () {
+    final gear = parseTransmissionGear('41 A4 C0 30 07 D3');
+    expect(gear, isNotNull);
+    expect(gear!.gearSupported, isTrue);
+    expect(gear.ratioSupported, isTrue);
+    expect(gear.gear, 3);
+    expect(gear.ratio, closeTo(2.003, 0.0001));
+  });
+  test('PID 01A4 nao inventa marcha quando nao suportado', () {
+    final gear = parseTransmissionGear('41 A4 00 00 00 00');
+    expect(gear, isNotNull);
+    expect(gear!.gearSupported, isFalse);
+    expect(gear.gear, isNull);
+    expect(gear.ratio, isNull);
+  });
+
   test('MAF e consumo', () {
     expect(mafGramsPerSecond('41 10 01 F4'), 5);
     expect(fuelLitersPerHourFromMaf(5), greaterThan(0));

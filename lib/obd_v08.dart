@@ -107,3 +107,37 @@ double? fuelLitersPerHour(double? maf, FuelType type) {
   final densityGramsPerLiter = type == FuelType.gasoline ? 745.0 : 789.0;
   return maf * 3600 / (afr * densityGramsPerLiter);
 }
+
+/// Leitura opcional do PID SAE 01A4. A ECU precisa anunciar o suporte.
+/// Byte A: bit 7 = status de marcha suportado; bit 6 = relação suportada.
+/// Byte B: bits 4..7 = código da marcha (0 = neutro; 1 pode ser ré ou 1ª).
+class TransmissionGearData {
+  final bool gearSupported;
+  final bool ratioSupported;
+  final int? gear;
+  final double? ratio;
+  const TransmissionGearData({
+    required this.gearSupported,
+    required this.ratioSupported,
+    required this.gear,
+    required this.ratio,
+  });
+}
+
+TransmissionGearData? parseTransmissionGear(String raw) {
+  final data = _pidData(raw, 0xA4, 4);
+  if (data == null || data.length < 4) return null;
+  final flags = data[0];
+  final gearSupported = (flags & 0x80) != 0;
+  final ratioSupported = (flags & 0x40) != 0;
+  final gear = gearSupported ? ((data[1] >> 4) & 0x0F) : null;
+  final ratio = ratioSupported
+      ? (data[2] * 256 + data[3]) / 1000.0
+      : null;
+  return TransmissionGearData(
+    gearSupported: gearSupported,
+    ratioSupported: ratioSupported,
+    gear: gear,
+    ratio: ratio,
+  );
+}
