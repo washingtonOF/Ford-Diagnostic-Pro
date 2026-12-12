@@ -567,7 +567,7 @@ class _DashboardState extends State<Dashboard> {
     try {
       final doc = pw.Document();
       final report = <String>[
-        'Ford Diagnostic Pro V0.8 — Relatorio',
+        'Ford Diagnostic Pro V0.9 — Relatorio',
         'Gerado em: ' + DateTime.now().toIso8601String(),
         'Distancia estimada: ' + tripKm.toStringAsFixed(2) + ' km',
         'Combustivel estimado: ' + estimatedLiters.toStringAsFixed(2) + ' L',
@@ -587,7 +587,7 @@ class _DashboardState extends State<Dashboard> {
   Future<void> copyHistory() async {
     if (history.isEmpty) return;
     await Clipboard.setData(ClipboardData(text:
-      'Ford Diagnostic Pro V0.8 - histórico de diagnóstico\n'
+      'Ford Diagnostic Pro V0.9 - histórico de diagnóstico\n'
       '${history.join('\n')}'));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -1005,7 +1005,7 @@ class _DashboardState extends State<Dashboard> {
     ])),
     sectionTitle('Sobre o diagnóstico', Icons.info_outline),
     panel(child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('Ford Diagnostic Pro V0.8 • Em desenvolvimento',
+      Text('Ford Diagnostic Pro V0.9 • Em desenvolvimento',
         style: TextStyle(fontWeight: FontWeight.bold)),
       SizedBox(height: 8),
       Text('Leitura OBD-II genérica e limpeza de falhas pelo modo 04, '
@@ -1179,7 +1179,7 @@ class _DashboardState extends State<Dashboard> {
   Widget get v08Artwork => panel(child: Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      const Text('Identidade visual V0.8', style: TextStyle(fontWeight: FontWeight.bold)),
+      const Text('Identidade visual V0.9', style: TextStyle(fontWeight: FontWeight.bold)),
       const SizedBox(height: 8),
       Center(child: SizedBox(
         height: 170,
@@ -1195,7 +1195,7 @@ class _DashboardState extends State<Dashboard> {
   ));
 
   Widget get v08Shortcuts => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    sectionTitle('Acesso rápido • V0.8', Icons.grid_view_rounded),
+    sectionTitle('Acesso rápido • V0.9', Icons.grid_view_rounded),
     LayoutBuilder(builder: (context, c) {
       final w = (c.maxWidth - 12) / 2;
       final items = <(String, IconData, int)>[
@@ -1225,7 +1225,7 @@ class _DashboardState extends State<Dashboard> {
         )),
       ]);
     }),
-    sectionTitle('Indicadores adicionais • V0.8', Icons.analytics_outlined),
+    sectionTitle('Indicadores adicionais • V0.9', Icons.analytics_outlined),
     panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text('Combustível: ' + (connected && fuelPercent != null ? fuelPercent!.toStringAsFixed(1) + ' %' : 'Indisponível')),
       const SizedBox(height: 6),
@@ -1257,7 +1257,7 @@ class _DashboardState extends State<Dashboard> {
       if (selectedTab == 3) historyView,
       if (selectedTab == 4) settingsView,
       const SizedBox(height: 18),
-      const Text('V0.8 • DIAGNÓSTICO OBD-II GENÉRICO\n'
+      const Text('V0.9 • DIAGNÓSTICO OBD-II GENÉRICO\n'
         'Limpeza genérica 04 com confirmação; testes ativos, adaptações e programação bloqueados.',
         textAlign: TextAlign.center,
         style: TextStyle(color: Colors.white54, fontSize: 11)),
@@ -1580,7 +1580,7 @@ class _V08LinePainter extends CustomPainter {
     ])),
     sectionTitle('Sobre o diagnóstico', Icons.info_outline),
     panel(child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('Ford Diagnostic Pro V0.8 • Em desenvolvimento',
+      Text('Ford Diagnostic Pro V0.9 • Em desenvolvimento',
         style: TextStyle(fontWeight: FontWeight.bold)),
       SizedBox(height: 8),
       Text('Leitura OBD-II genérica e limpeza de falhas pelo modo 04, '
@@ -1719,7 +1719,7 @@ class _V08LinePainter extends CustomPainter {
   Widget get v08Artwork => panel(child: Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      const Text('Identidade visual V0.8', style: TextStyle(fontWeight: FontWeight.bold)),
+      const Text('Identidade visual V0.9', style: TextStyle(fontWeight: FontWeight.bold)),
       const SizedBox(height: 8),
       Center(child: SizedBox(
         height: 170,
@@ -1735,7 +1735,7 @@ class _V08LinePainter extends CustomPainter {
   ));
 
   Widget get v08Shortcuts => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    sectionTitle('Acesso rápido • V0.8', Icons.grid_view_rounded),
+    sectionTitle('Acesso rápido • V0.9', Icons.grid_view_rounded),
     LayoutBuilder(builder: (context, c) {
       final w = (c.maxWidth - 12) / 2;
       final items = <(String, IconData, int)>[
@@ -1765,7 +1765,7 @@ class _V08LinePainter extends CustomPainter {
         )),
       ]);
     }),
-    sectionTitle('Indicadores adicionais • V0.8', Icons.analytics_outlined),
+    sectionTitle('Indicadores adicionais • V0.9', Icons.analytics_outlined),
     panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text('Combustível: ' + (connected && fuelPercent != null ? fuelPercent!.toStringAsFixed(1) + ' %' : 'Indisponível')),
       const SizedBox(height: 6),
@@ -1797,7 +1797,7 @@ class _V08LinePainter extends CustomPainter {
       if (selectedTab == 3) historyView,
       if (selectedTab == 4) settingsView,
       const SizedBox(height: 18),
-      const Text('V0.8 • DIAGNÓSTICO OBD-II GENÉRICO\n'
+      const Text('V0.9 • DIAGNÓSTICO OBD-II GENÉRICO\n'
         'Limpeza genérica 04 com confirmação; testes ativos, adaptações e programação bloqueados.',
         textAlign: TextAlign.center,
         style: TextStyle(color: Colors.white54, fontSize: 11)),
