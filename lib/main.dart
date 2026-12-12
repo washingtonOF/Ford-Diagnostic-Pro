@@ -162,6 +162,16 @@ class _DashboardState extends State<Dashboard> {
   final TextEditingController ethanolKmLController =
       TextEditingController(text: '7.7');
   String flexResult = '';
+  bool showGauges = true;
+  bool showGear = true;
+  bool showHealth = true;
+  bool showTrip = true;
+  int accentIndex = 0;
+  static const accentColors = <Color>[
+    Color(0xFF42CFFF), Color(0xFF3AE3A4), Color(0xFFFFB020),
+    Color(0xFFE5484D), Color(0xFFB388FF), Color(0xFFFFFFFF),
+  ];
+  Color get accentColor => accentColors[accentIndex.clamp(0, 5)];
   bool discovering = false;
   final sessionReadings = <String>[];
   final List<double> speedSamples = [];
@@ -217,6 +227,11 @@ class _DashboardState extends State<Dashboard> {
       odometerKm = prefs.getInt('odometer_km') ?? 0;
       odometerController.text = odometerKm == 0 ? '' : '$odometerKm';
       oilIntervalController.text = '$oilIntervalKm';
+      showGauges = prefs.getBool('show_gauges') ?? true;
+      showGear = prefs.getBool('show_gear') ?? true;
+      showHealth = prefs.getBool('show_health') ?? true;
+      showTrip = prefs.getBool('show_trip') ?? true;
+      accentIndex = (prefs.getInt('accent_index') ?? 0).clamp(0, 5);
     });
   }
 
@@ -537,6 +552,15 @@ class _DashboardState extends State<Dashboard> {
       if (mounted) setState(() => busy = false);
       resumePolling();
     }
+  }
+
+  Future<void> savePanelCustomization() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('show_gauges', showGauges);
+    await prefs.setBool('show_gear', showGear);
+    await prefs.setBool('show_health', showHealth);
+    await prefs.setBool('show_trip', showTrip);
+    await prefs.setInt('accent_index', accentIndex);
   }
 
   Future<void> setDriveMode(inc.DriveMode mode) async {
@@ -1115,10 +1139,10 @@ class _DashboardState extends State<Dashboard> {
     Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
       inc.Gauge(
           value: values['0C'] ?? 0, max: 7000,
-          label: 'Rotacao', unit: 'rpm', color: driveMode.color),
+          label: 'Rotacao', unit: 'rpm', color: accentColor),
       inc.Gauge(
           value: values['0D'] ?? 0, max: 200,
-          label: 'Velocidade', unit: 'km/h', color: driveMode.color),
+          label: 'Velocidade', unit: 'km/h', color: accentColor),
     ]),
     const SizedBox(height: 8),
     Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
@@ -1337,6 +1361,70 @@ class _DashboardState extends State<Dashboard> {
         const SizedBox(height: 12),
         Text(flexResult),
       ],
+    ])),
+    sectionTitle('Personalização do painel principal', Icons.dashboard_customize_outlined),
+    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('Cor tema dos medidores',
+          style: TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      Wrap(spacing: 10, children: [
+        for (var i = 0; i < accentColors.length; i++)
+          InkWell(
+            onTap: () {
+              setState(() => accentIndex = i);
+              savePanelCustomization();
+            },
+            child: Container(
+              width: 40, height: 40,
+              decoration: BoxDecoration(
+                color: accentColors[i],
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: accentIndex == i ? Colors.white : Colors.white24,
+                  width: accentIndex == i ? 3 : 1),
+              ),
+              child: accentIndex == i
+                  ? const Icon(Icons.check, color: Colors.black54)
+                  : null,
+            ),
+          ),
+      ]),
+      const Divider(),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Medidores RPM e velocímetro'),
+        value: showGauges,
+        onChanged: (v) {
+          setState(() => showGauges = v);
+          savePanelCustomization();
+        }),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Marcador de marcha e modos'),
+        value: showGear,
+        onChanged: (v) {
+          setState(() => showGear = v);
+          savePanelCustomization();
+        }),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Saúde do carro'),
+        value: showHealth,
+        onChanged: (v) {
+          setState(() => showHealth = v);
+          savePanelCustomization();
+        }),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Estatísticas de viagem'),
+        value: showTrip,
+        onChanged: (v) {
+          setState(() => showTrip = v);
+          savePanelCustomization();
+        }),
+      const Text('Os sensores individuais continuam personalizáveis '
+        'na seção Aparência abaixo: reordenar, ocultar e lista ou grade.',
+        style: TextStyle(color: Colors.white54, fontSize: 12)),
     ])),
     sectionTitle('Aparência do aplicativo', Icons.palette_outlined),
     panel(child: Column(children: [
@@ -1766,7 +1854,15 @@ class _DashboardState extends State<Dashboard> {
       key: ValueKey('tela_$selectedTab'),
       padding: const EdgeInsets.all(16),
       children: [
-      if (selectedTab == 0) ...[overview, gaugesPanel, gearIndicator, healthPanel, v08Shortcuts, tripStats, v08Artwork],
+      if (selectedTab == 0) ...[
+        overview,
+        if (showGauges) gaugesPanel,
+        if (showGear) gearIndicator,
+        if (showHealth) healthPanel,
+        v08Shortcuts,
+        if (showTrip) tripStats,
+        v08Artwork,
+      ],
       if (selectedTab == 1) connectionPanel,
       if (selectedTab == 2) diagnostics,
       if (selectedTab == 3) historyView,
