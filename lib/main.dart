@@ -148,6 +148,9 @@ class _DashboardState extends State<Dashboard> {
   final Set<String> hiddenSensors = <String>{};
   bool connected = false, busy = false;
   String selectedDrivingProfile = 'SPORT';
+  String currentGearDisplay = 'Indisponível';
+  String gearDataStatus = 'Aguardando leitura';
+  double? currentGearRatio;
   bool connectingBluetooth = false;
   bool readingDiagnosticCodes = false;
   String diagnosticProgress = '';
@@ -301,13 +304,19 @@ class _DashboardState extends State<Dashboard> {
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('MARCHA ATUAL', style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
           const SizedBox(height: 3),
-          const Text('—', style: TextStyle(fontSize: 27, fontWeight: FontWeight.w900)),
+          Text(currentGearDisplay, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
+          if (currentGearRatio != null)
+            Text('Relação: ${currentGearRatio!.toStringAsFixed(3)}',
+              style: const TextStyle(fontSize: 11, color: Colors.white60)),
         ])),
       ]),
       const SizedBox(height: 8),
-      const Text('A leitura real de PRND e da 1ª à 6ª marcha depende de dados proprietários do TCM. '
-        'O ELM327 atual ainda não tem um PID Ford validado para isso; nenhum valor será simulado.',
-        style: TextStyle(fontSize: 11, color: Colors.amberAccent)),
+      Text(gearDataStatus, style: const TextStyle(fontSize: 11, color: Colors.amberAccent)),
+      const SizedBox(height: 4),
+      const Text('A posição P/R/N/D continua dependendo de dados proprietários do TCM. '
+        'A leitura numérica usa o PID SAE 01A4 somente quando a ECU anuncia suporte. '
+        'O código 1 pode representar 1ª marcha ou ré.',
+        style: TextStyle(fontSize: 11, color: Colors.white60)),
     ],
   ));
 
@@ -625,6 +634,28 @@ class _DashboardState extends State<Dashboard> {
       for (final pid in pids.keys.where((pid) => supported.contains(pid))) {
         final r = await obd.command('01$pid');
         if (mounted) setState(() => values[pid] = decodePid(pid, r));
+      }
+      if (supported.contains('A4')) {
+        final gearData = v08.parseTransmissionGear(await obd.command('01A4'));
+        if (gearData != null && gearData.gearSupported && gearData.gear != null) {
+          final gear = gearData.gear!;
+          currentGearDisplay = gear == 0 ? 'N (neutro)'
+              : gear == 1 ? '1ª / R*'
+              : gear <= 6 ? '${gear}ª'
+              : 'Código $gear';
+          currentGearRatio = gearData.ratio;
+          gearDataStatus = gear == 1
+              ? 'PID SAE 01A4 • 1ª e ré não distinguíveis neste código'
+              : 'PID SAE 01A4 • leitura anunciada pela ECU';
+        } else {
+          currentGearDisplay = 'Não suportada';
+          currentGearRatio = null;
+          gearDataStatus = 'A ECU não confirmou suporte ao status de marcha';
+        }
+      } else {
+        currentGearDisplay = 'Não suportada';
+        currentGearRatio = null;
+        gearDataStatus = 'PID 01A4 não anunciado pela ECU';
       }
       final now = DateTime.now();
       final rawSpeed = values['0D'];
