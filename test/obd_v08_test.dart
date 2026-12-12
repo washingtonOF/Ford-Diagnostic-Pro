@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ford_diagnostic_pro/obd_v08.dart';
 import 'package:ford_diagnostic_pro/ford_uds.dart';
+import 'package:ford_diagnostic_pro/incrementos.dart';
 
 void main() {
   test('DTC confirmado', () {
@@ -84,5 +85,40 @@ void main() {
     expect(estimateGear(800, 0), isNull);
     // Relacao entre 5a e 6a: troca em andamento.
     expect(estimateGear(3000, 105), isNull);
+  });
+  test('Saude do carro', () {
+    final ok = healthScore(
+        milOn: false, dtcCount: 0, moduleFaultCount: 0,
+        coolantTemp: 92, voltage: 14.1, fuelPercent: 60);
+    expect(ok.score, 100);
+    final bad = healthScore(
+        milOn: true, dtcCount: 2, moduleFaultCount: 1,
+        coolantTemp: 108, voltage: 11.5, fuelPercent: 10);
+    expect(bad.score, lessThan(50));
+    expect(bad.issues.length, 6);
+  });
+  test('Calculadora flex', () {
+    final ethanol = flexCalculator(
+        gasPrice: 6.0, ethanolPrice: 3.9,
+        gasKmPerLiter: 11, ethanolKmPerLiter: 7.7);
+    expect(ethanol.best, 'Etanol');
+    final gas = flexCalculator(
+        gasPrice: 5.5, ethanolPrice: 4.4,
+        gasKmPerLiter: 11, ethanolKmPerLiter: 7.7);
+    expect(gas.best, 'Gasolina');
+  });
+  test('Lembrete de oleo', () {
+    expect(
+        oilStatus(currentKm: 50000, lastChangeKm: 45000, intervalKm: 10000)
+            .remainingKm,
+        5000);
+    expect(
+        oilStatus(currentKm: 55600, lastChangeKm: 45000, intervalKm: 10000)
+            .due,
+        isTrue);
+    expect(
+        oilStatus(currentKm: 54700, lastChangeKm: 45000, intervalKm: 10000)
+            .soon,
+        isTrue);
   });
 }

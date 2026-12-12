@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'obd_v08.dart' as v08;
 import 'ford_uds.dart' as uds;
+import 'car_3d.dart' as car3d;
+import 'incrementos.dart' as inc;
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -143,6 +145,23 @@ class _DashboardState extends State<Dashboard> {
   final TextEditingController didController = TextEditingController();
   String didModuleId = 'TCM';
   String didResult = '';
+  String? selectedModule3d;
+  inc.DriveMode driveMode = inc.DriveMode.normal;
+  final Set<String> shownAlerts = {};
+  int oilLastChangeKm = 0;
+  int oilIntervalKm = 10000;
+  int odometerKm = 0;
+  final TextEditingController odometerController = TextEditingController();
+  final TextEditingController oilIntervalController =
+      TextEditingController(text: '10000');
+  final TextEditingController gasPriceController = TextEditingController();
+  final TextEditingController ethanolPriceController =
+      TextEditingController();
+  final TextEditingController gasKmLController =
+      TextEditingController(text: '11');
+  final TextEditingController ethanolKmLController =
+      TextEditingController(text: '7.7');
+  String flexResult = '';
   bool discovering = false;
   final sessionReadings = <String>[];
   final List<double> speedSamples = [];
@@ -191,6 +210,13 @@ class _DashboardState extends State<Dashboard> {
     setState(() {
       showVehicleBanner = prefs.getBool('show_vehicle_banner_v07') ?? true;
       compactSensors = prefs.getBool('compact_sensors_v07') ?? false;
+      driveMode = inc.DriveMode.values[
+          (prefs.getInt('drive_mode') ?? 1).clamp(0, 2)];
+      oilLastChangeKm = prefs.getInt('oil_last_change_km') ?? 0;
+      oilIntervalKm = prefs.getInt('oil_interval_km') ?? 10000;
+      odometerKm = prefs.getInt('odometer_km') ?? 0;
+      odometerController.text = odometerKm == 0 ? '' : '$odometerKm';
+      oilIntervalController.text = '$oilIntervalKm';
     });
   }
 
@@ -513,6 +539,114 @@ class _DashboardState extends State<Dashboard> {
     }
   }
 
+  Future<void> setDriveMode(inc.DriveMode mode) async {
+    setState(() => driveMode = mode);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('drive_mode', mode.index);
+    await record('Modo de conducao: ${mode.label}');
+  }
+
+  /// Pop-ups de aviso: cada condicao avisa uma vez por sessao.
+  void checkAlerts() {
+    if (!mounted || !connected) return;
+    final temp = values['05'];
+    final voltage = values['42'];
+    void alert(String key, String title, String body) {
+      if (shownAlerts.contains(key)) return;
+      shownAlerts.add(key);
+      showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(title),
+          content: Text(body),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Entendi')),
+          ],
+        ),
+      );
+      record('Aviso exibido: $title - $body');
+    }
+    if (temp != null && temp >= 105) {
+      alert('temp_alta', 'Temperatura alta',
+          'Motor a ${temp.round()} °C. Pare em local seguro e verifique o arrefecimento.');
+    }
+    if (voltage != null && (voltage < 12.0 || voltage > 15.0)) {
+      alert('tensao', 'Tensao eletrica anormal',
+          'Tensao em ${voltage.toStringAsFixed(1)} V. Verifique bateria e alternador.');
+    }
+    if (fuelPercent != null && fuelPercent! < 15) {
+      alert('combustivel', 'Combustivel baixo',
+          'Nivel em ${fuelPercent!.round()}%. Programe o abastecimento.');
+    }
+    if (readiness != null && readiness!.milOn) {
+      alert('mil', 'Luz de injecao acesa',
+          'Ha falha confirmada registrada. Veja a aba Diagnostico.');
+    }
+    final oil = inc.oilStatus(
+        currentKm: odometerKm,
+        lastChangeKm: oilLastChangeKm,
+        intervalKm: oilIntervalKm);
+    if (odometerKm > 0 && oil.due) {
+      alert('oleo', 'Troca de oleo vencida',
+          'A troca passou ${-oil.remainingKm} km do intervalo programado.');
+    } else if (odometerKm > 0 && oil.soon) {
+      alert('oleo_perto', 'Troca de oleo proxima',
+          'Faltam ${oil.remainingKm} km para a troca programada.');
+    }
+  }
+
+  Future<void> saveOilSettings({bool markChanged = false}) async {
+    final odo = int.tryParse(odometerController.text.trim()) ?? odometerKm;
+    final interval =
+        int.tryParse(oilIntervalController.text.trim()) ?? oilIntervalKm;
+    setState(() {
+      odometerKm = odo;
+      oilIntervalKm = interval <= 0 ? 10000 : interval;
+      if (markChanged) oilLastChangeKm = odo;
+    });
+    shownAlerts.remove('oleo');
+    shownAlerts.remove('oleo_perto');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('odometer_km', odometerKm);
+    await prefs.setInt('oil_interval_km', oilIntervalKm);
+    await prefs.setInt('oil_last_change_km', oilLastChangeKm);
+    await record(markChanged
+        ? 'Oleo trocado aos $odometerKm km; proxima em $oilIntervalKm km'
+        : 'Lembrete de oleo atualizado: odometro $odometerKm km, intervalo $oilIntervalKm km');
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(markChanged
+            ? 'Troca registrada. Proxima em $oilIntervalKm km.'
+            : 'Lembrete de oleo salvo.')));
+  }
+
+  void calculateFlex() {
+    double parse(TextEditingController c) =>
+        double.tryParse(c.text.trim().replaceAll(',', '.')) ?? 0;
+    final gasPrice = parse(gasPriceController);
+    final ethanolPrice = parse(ethanolPriceController);
+    final gasKmL = parse(gasKmLController);
+    final ethanolKmL = parse(ethanolKmLController);
+    if (gasPrice <= 0 || ethanolPrice <= 0 || gasKmL <= 0 || ethanolKmL <= 0) {
+      setState(() => flexResult = 'Preencha precos e consumos para calcular.');
+      return;
+    }
+    final result = inc.flexCalculator(
+        gasPrice: gasPrice,
+        ethanolPrice: ethanolPrice,
+        gasKmPerLiter: gasKmL,
+        ethanolKmPerLiter: ethanolKmL);
+    setState(() => flexResult =
+        'Vale mais a pena: ${result.best}. '
+        'Gasolina R\$ ${result.gasCostPerKm.toStringAsFixed(2)}/km, '
+        'etanol R\$ ${result.ethanolCostPerKm.toStringAsFixed(2)}/km. '
+        'Relacao de precos: ${(result.priceRatio * 100).round()}% '
+        '(regra dos 70%).');
+    record('Calculadora flex: $flexResult');
+  }
+
   Future<void> scan() async {
     try {
       final found = await obd.paired();
@@ -618,6 +752,7 @@ class _DashboardState extends State<Dashboard> {
       }
       lastTripSample = now;
       if (mounted) setState(() {});
+      checkAlerts();
       if (values.isNotEmpty) sessionReadings.add('${DateTime.now().toIso8601String()} ${jsonEncode(values)}');
       if (sessionReadings.length >= 20) { await record('Amostras sensores: ${jsonEncode(sessionReadings)}'); sessionReadings.clear(); await saveTrip(); }
     } catch (e) {
@@ -742,6 +877,12 @@ class _DashboardState extends State<Dashboard> {
   @override void dispose() {
     timer?.cancel();
     didController.dispose();
+    odometerController.dispose();
+    oilIntervalController.dispose();
+    gasPriceController.dispose();
+    ethanolPriceController.dispose();
+    gasKmLController.dispose();
+    ethanolKmLController.dispose();
     obd.disconnect();
     super.dispose();
   }
@@ -952,7 +1093,98 @@ class _DashboardState extends State<Dashboard> {
         const Text('Estimativa pela relação rotação x velocidade; '
           'não é leitura direta do TCM.',
           style: TextStyle(color: Colors.white38, fontSize: 11)),
+        const SizedBox(height: 8),
+        SegmentedButton<inc.DriveMode>(
+          segments: [
+            for (final mode in inc.DriveMode.values)
+              ButtonSegment(value: mode, label: Text(mode == inc.DriveMode.sport ? 'Sport' : mode.label)),
+          ],
+          selected: {driveMode},
+          onSelectionChanged: (selection) => setDriveMode(selection.first),
+        ),
+        const SizedBox(height: 4),
+        Text('Modo ${driveMode.label}: subir de marcha perto de '
+            '${driveMode.shiftRpm} rpm para o objetivo do modo.',
+            style: const TextStyle(color: Colors.white54, fontSize: 11)),
       ])),
+    ]));
+  }
+
+  /// RPM e velocimetro grandes; abaixo, combustivel e arrefecimento.
+  Widget get gaugesPanel => panel(child: Column(children: [
+    Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+      inc.Gauge(
+          value: values['0C'] ?? 0, max: 7000,
+          label: 'Rotacao', unit: 'rpm', color: driveMode.color),
+      inc.Gauge(
+          value: values['0D'] ?? 0, max: 200,
+          label: 'Velocidade', unit: 'km/h', color: driveMode.color),
+    ]),
+    const SizedBox(height: 8),
+    Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+      Chip(
+        avatar: const Icon(Icons.local_gas_station, size: 18),
+        label: Text(fuelPercent == null
+            ? 'Combustivel: --'
+            : 'Combustivel: ${fuelPercent!.round()}%')),
+      Chip(
+        avatar: const Icon(Icons.thermostat, size: 18),
+        label: Text(values['05'] == null
+            ? 'Arrefecimento: --'
+            : 'Arrefecimento: ${values['05']!.round()} °C')),
+    ]),
+  ]));
+
+  /// Saude do carro a partir dos dados ja lidos.
+  Widget get healthPanel {
+    final moduleFaults = moduleDtcs.values
+        .fold<int>(0, (sum, list) => sum + list.length);
+    final report = inc.healthScore(
+      milOn: readiness?.milOn ?? false,
+      dtcCount: readiness?.dtcCount ?? 0,
+      moduleFaultCount: moduleFaults,
+      coolantTemp: values['05'],
+      voltage: values['42'],
+      fuelPercent: fuelPercent,
+    );
+    final oil = inc.oilStatus(
+        currentKm: odometerKm,
+        lastChangeKm: oilLastChangeKm,
+        intervalKm: oilIntervalKm);
+    return panel(child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        const Icon(Icons.favorite, color: Color(0xFF3AE3A4)),
+        const SizedBox(width: 8),
+        Text('Saude do carro: ${report.score}/100 • ${report.label}',
+            style: const TextStyle(
+                fontSize: 16, fontWeight: FontWeight.bold)),
+      ]),
+      const SizedBox(height: 8),
+      LinearProgressIndicator(
+        value: report.score / 100,
+        minHeight: 8,
+        color: report.score >= 75
+            ? const Color(0xFF3AE3A4)
+            : report.score >= 50
+                ? Colors.amberAccent
+                : const Color(0xFFE5484D),
+        backgroundColor: Colors.white12,
+      ),
+      const SizedBox(height: 8),
+      if (!connected)
+        const Text('Conecte ao adaptador para avaliar com dados reais.',
+            style: TextStyle(color: Colors.white70, fontSize: 12))
+      else if (report.issues.isEmpty)
+        const Text('Nenhum problema detectado nos dados atuais.')
+      else
+        for (final issue in report.issues) Text('• $issue'),
+      if (odometerKm > 0) ...[
+        const Divider(),
+        Text(oil.due
+            ? 'Oleo: troca vencida ha ${-oil.remainingKm} km.'
+            : 'Oleo: faltam ${oil.remainingKm} km para a troca.'),
+      ],
     ]));
   }
 
@@ -1027,6 +1259,85 @@ class _DashboardState extends State<Dashboard> {
   ]);
 
   Widget get settingsView => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    sectionTitle('Troca de óleo', Icons.oil_barrel_outlined),
+    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Expanded(child: TextField(
+          controller: odometerController,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+              labelText: 'Odômetro atual (km)',
+              border: OutlineInputBorder()),
+        )),
+        const SizedBox(width: 12),
+        Expanded(child: TextField(
+          controller: oilIntervalController,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+              labelText: 'Intervalo (km)', border: OutlineInputBorder()),
+        )),
+      ]),
+      const SizedBox(height: 12),
+      Row(children: [
+        FilledButton(
+            onPressed: () => saveOilSettings(),
+            child: const Text('Salvar lembrete')),
+        const SizedBox(width: 12),
+        OutlinedButton(
+            onPressed: () => saveOilSettings(markChanged: true),
+            child: const Text('Troquei o óleo agora')),
+      ]),
+      if (oilLastChangeKm > 0)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text('Última troca registrada: $oilLastChangeKm km.'),
+        ),
+    ])),
+    sectionTitle('Calculadora gasolina ou etanol', Icons.calculate_outlined),
+    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Expanded(child: TextField(
+          controller: gasPriceController,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+              labelText: 'Preço gasolina (R\$)', border: OutlineInputBorder()),
+        )),
+        const SizedBox(width: 12),
+        Expanded(child: TextField(
+          controller: ethanolPriceController,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+              labelText: 'Preço etanol (R\$)', border: OutlineInputBorder()),
+        )),
+      ]),
+      const SizedBox(height: 12),
+      Row(children: [
+        Expanded(child: TextField(
+          controller: gasKmLController,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+              labelText: 'Consumo gasolina (km/L)',
+              border: OutlineInputBorder()),
+        )),
+        const SizedBox(width: 12),
+        Expanded(child: TextField(
+          controller: ethanolKmLController,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+              labelText: 'Consumo etanol (km/L)',
+              border: OutlineInputBorder()),
+        )),
+      ]),
+      const SizedBox(height: 12),
+      FilledButton.icon(
+          onPressed: calculateFlex,
+          icon: const Icon(Icons.local_gas_station),
+          label: const Text('Calcular')),
+      if (flexResult.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        Text(flexResult),
+      ],
+    ])),
     sectionTitle('Aparência do aplicativo', Icons.palette_outlined),
     panel(child: Column(children: [
       SwitchListTile(
@@ -1207,6 +1518,44 @@ class _DashboardState extends State<Dashboard> {
                 subtitle: Text(dtc.description),
               ),
         ],
+    ])),
+    sectionTitle('Mapa 3D do veículo', Icons.view_in_ar),
+    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('Arraste para girar o carro. Toque num módulo para ver o '
+        'estado dele. Vermelho = falha armazenada, verde = sem falhas, '
+        'cinza = ainda não consultado.',
+        style: TextStyle(color: Colors.white70, fontSize: 12)),
+      car3d.Car3DView(
+        markers: [
+          for (final module in uds.hsCanModules)
+            car3d.ModuleMarker(
+              module.id,
+              car3d.moduleLabels[module.id] ?? module.id,
+              car3d.modulePositions[module.id]!,
+              !modulesResponded.contains(module.id)
+                  ? car3d.ModuleVisualState.unknown
+                  : (moduleDtcs[module.id] ?? []).isEmpty
+                      ? car3d.ModuleVisualState.ok
+                      : car3d.ModuleVisualState.fault,
+            ),
+        ],
+        selectedId: selectedModule3d,
+        onSelect: (id) => setState(() => selectedModule3d = id),
+      ),
+      if (selectedModule3d != null) ...[
+        const Divider(),
+        Text(
+          '${selectedModule3d!} — '
+          '${uds.hsCanModules.firstWhere((m) => m.id == selectedModule3d).name}',
+          style: const TextStyle(fontWeight: FontWeight.bold)),
+        if (!modulesResponded.contains(selectedModule3d))
+          const Text('Ainda não consultado. Use "Ler falhas dos módulos" acima.')
+        else if ((moduleDtcs[selectedModule3d] ?? []).isEmpty)
+          const Text('Nenhuma falha armazenada neste módulo.')
+        else
+          for (final dtc in moduleDtcs[selectedModule3d]!)
+            Text('${dtc.code} • ${dtc.statusLabel} — ${dtc.description}'),
+      ],
     ])),
     sectionTitle('Explorador de DID (descoberta)', Icons.search),
     panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1417,7 +1766,7 @@ class _DashboardState extends State<Dashboard> {
       key: ValueKey('tela_$selectedTab'),
       padding: const EdgeInsets.all(16),
       children: [
-      if (selectedTab == 0) ...[overview, gearIndicator, v08Shortcuts, tripStats, v08Artwork],
+      if (selectedTab == 0) ...[overview, gaugesPanel, gearIndicator, healthPanel, v08Shortcuts, tripStats, v08Artwork],
       if (selectedTab == 1) connectionPanel,
       if (selectedTab == 2) diagnostics,
       if (selectedTab == 3) historyView,
