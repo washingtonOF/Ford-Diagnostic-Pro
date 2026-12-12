@@ -167,6 +167,17 @@ class _DashboardState extends State<Dashboard> {
   bool showHealth = true;
   bool showTrip = true;
   int accentIndex = 0;
+  static const dashboardBlocks = <String, String>{
+    'gauges': 'Medidores RPM e velocímetro',
+    'gear': 'Marcador de marcha e modos',
+    'health': 'Saúde do carro',
+    'overview': 'Cartão do veículo',
+    'shortcuts': 'Atalhos rápidos',
+    'trip': 'Estatísticas de viagem',
+    'artwork': 'Imagem do veículo',
+  };
+  List<String> dashboardOrder = dashboardBlocks.keys.toList();
+  List<String> draftOrder = dashboardBlocks.keys.toList();
   static const accentColors = <Color>[
     Color(0xFF42CFFF), Color(0xFF3AE3A4), Color(0xFFFFB020),
     Color(0xFFE5484D), Color(0xFFB388FF), Color(0xFFFFFFFF),
@@ -232,6 +243,14 @@ class _DashboardState extends State<Dashboard> {
       showHealth = prefs.getBool('show_health') ?? true;
       showTrip = prefs.getBool('show_trip') ?? true;
       accentIndex = (prefs.getInt('accent_index') ?? 0).clamp(0, 5);
+      final savedOrder = prefs.getStringList('dashboard_order') ?? [];
+      dashboardOrder = [
+        for (final id in savedOrder)
+          if (dashboardBlocks.containsKey(id)) id,
+        for (final id in dashboardBlocks.keys)
+          if (!savedOrder.contains(id)) id,
+      ];
+      draftOrder = [...dashboardOrder];
     });
   }
 
@@ -561,7 +580,27 @@ class _DashboardState extends State<Dashboard> {
     await prefs.setBool('show_health', showHealth);
     await prefs.setBool('show_trip', showTrip);
     await prefs.setInt('accent_index', accentIndex);
+    await prefs.setStringList('dashboard_order', dashboardOrder);
   }
+
+  Future<void> saveDashboardOrder() async {
+    setState(() => dashboardOrder = [...draftOrder]);
+    await savePanelCustomization();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Ordem da tela inicial salva e aplicada.')));
+    }
+  }
+
+  Widget dashboardBlock(String id) => switch (id) {
+        'gauges' => showGauges ? gaugesPanel : const SizedBox.shrink(),
+        'gear' => showGear ? gearIndicator : const SizedBox.shrink(),
+        'health' => showHealth ? healthPanel : const SizedBox.shrink(),
+        'overview' => overview,
+        'shortcuts' => v08Shortcuts,
+        'trip' => showTrip ? tripStats : const SizedBox.shrink(),
+        _ => v08Artwork,
+      };
 
   Future<void> setDriveMode(inc.DriveMode mode) async {
     setState(() => driveMode = mode);
@@ -1138,6 +1177,7 @@ class _DashboardState extends State<Dashboard> {
           style: TextStyle(color: Colors.white38, fontSize: 11)),
         const SizedBox(height: 8),
         SegmentedButton<inc.DriveMode>(
+          showSelectedIcon: false,
           segments: [
             for (final mode in inc.DriveMode.values)
               ButtonSegment(value: mode, label: Text(mode == inc.DriveMode.sport ? 'Sport' : mode.label)),
@@ -1434,6 +1474,53 @@ class _DashboardState extends State<Dashboard> {
           setState(() => showTrip = v);
           savePanelCustomization();
         }),
+      const Divider(),
+      const Text('Ordem dos cartões da tela inicial',
+          style: TextStyle(fontWeight: FontWeight.bold)),
+      const Text('Arraste cada cartão para a posição que quiser '
+          'e toque em Salvar para aplicar.',
+          style: TextStyle(color: Colors.white54, fontSize: 12)),
+      const SizedBox(height: 8),
+      ReorderableListView(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        buildDefaultDragHandles: false,
+        onReorder: (oldIndex, newIndex) {
+          setState(() {
+            if (newIndex > oldIndex) newIndex -= 1;
+            final item = draftOrder.removeAt(oldIndex);
+            draftOrder.insert(newIndex, item);
+          });
+        },
+        children: [
+          for (var i = 0; i < draftOrder.length; i++)
+            Card(
+              key: ValueKey(draftOrder[i]),
+              margin: const EdgeInsets.symmetric(vertical: 3),
+              child: ListTile(
+                dense: true,
+                leading: ReorderableDragStartListener(
+                  index: i,
+                  child: const Icon(Icons.drag_handle),
+                ),
+                title: Text(dashboardBlocks[draftOrder[i]]!),
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      Row(children: [
+        Expanded(child: FilledButton.icon(
+          onPressed: saveDashboardOrder,
+          icon: const Icon(Icons.save_outlined),
+          label: const Text('Salvar ordem'))),
+        const SizedBox(width: 10),
+        OutlinedButton(
+          onPressed: () => setState(
+              () => draftOrder = dashboardBlocks.keys.toList()),
+          child: const Text('Padrão')),
+      ]),
+      const SizedBox(height: 8),
       const Text('Os sensores individuais continuam personalizáveis '
         'na seção Aparência abaixo: reordenar, ocultar e lista ou grade.',
         style: TextStyle(color: Colors.white54, fontSize: 12)),
@@ -1866,15 +1953,8 @@ class _DashboardState extends State<Dashboard> {
       key: ValueKey('tela_$selectedTab'),
       padding: const EdgeInsets.all(16),
       children: [
-      if (selectedTab == 0) ...[
-        if (showGauges) gaugesPanel,
-        if (showGear) gearIndicator,
-        if (showHealth) healthPanel,
-        overview,
-        v08Shortcuts,
-        if (showTrip) tripStats,
-        v08Artwork,
-      ],
+      if (selectedTab == 0)
+        for (final id in dashboardOrder) dashboardBlock(id),
       if (selectedTab == 1) connectionPanel,
       if (selectedTab == 2) diagnostics,
       if (selectedTab == 3) historyView,
