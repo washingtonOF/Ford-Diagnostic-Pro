@@ -571,25 +571,36 @@ class _DashboardState extends State<Dashboard> {
   }
 
   /// Pop-ups de aviso: cada condicao avisa uma vez por sessao.
+  bool alertDialogOpen = false;
   void checkAlerts() {
-    if (!mounted || !connected) return;
+    if (!mounted || !connected || alertDialogOpen) return;
     final temp = values['05'];
     final voltage = values['42'];
     void alert(String key, String title, String body) {
-      if (shownAlerts.contains(key)) return;
+      if (shownAlerts.contains(key) || alertDialogOpen) return;
       shownAlerts.add(key);
-      showDialog<void>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Text(title),
-          content: Text(body),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Entendi')),
-          ],
-        ),
-      );
+      alertDialogOpen = true;
+      // Adia para depois do frame atual: abrir dialogo durante a
+      // construcao da tela gera erro de InheritedWidget (tela vermelha).
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) {
+          alertDialogOpen = false;
+          return;
+        }
+        await showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(title),
+            content: Text(body),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('Entendi')),
+            ],
+          ),
+        );
+        alertDialogOpen = false;
+      });
       record('Aviso exibido: $title - $body');
     }
     if (temp != null && temp >= 105) {
@@ -1230,13 +1241,6 @@ class _DashboardState extends State<Dashboard> {
         border: Border.all(color: const Color(0xFF3179A6)),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        if (showVehicleBanner)
-          ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(23)),
-            child: Image.asset('assets/images/ford_diagnostic_banner.png',
-              width: double.infinity, height: 172, fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const SizedBox(height: 100,
-                child: Center(child: Icon(Icons.directions_car, size: 65))))),
         Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Text('SEU VEÍCULO', style: TextStyle(
@@ -1863,10 +1867,10 @@ class _DashboardState extends State<Dashboard> {
       padding: const EdgeInsets.all(16),
       children: [
       if (selectedTab == 0) ...[
-        overview,
         if (showGauges) gaugesPanel,
         if (showGear) gearIndicator,
         if (showHealth) healthPanel,
+        overview,
         v08Shortcuts,
         if (showTrip) tripStats,
         v08Artwork,
