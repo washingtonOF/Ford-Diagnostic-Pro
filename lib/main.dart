@@ -183,6 +183,7 @@ class _DashboardState extends State<Dashboard> {
   Color get accentColor => accentColors[accentIndex.clamp(0, 5)];
   bool discovering = false;
   final sessionReadings = <String>[];
+  Map<String, double?> lastGoodValues = {};
   final List<double> speedSamples = [];
   final List<double> temperatureSamples = [];
   DateTime? lastTripSample;
@@ -644,7 +645,7 @@ class _DashboardState extends State<Dashboard> {
       alert('temp_alta', 'Temperatura alta',
           'Motor a ${temp.round()} °C. Pare em local seguro e verifique o arrefecimento.');
     }
-    if (voltage != null && (voltage < 12.0 || voltage > 15.0)) {
+    if (voltage != null && (values['0C'] ?? 0) > 400 && (voltage < 12.0 || voltage > 15.0)) {
       alert('tensao', 'Tensao eletrica anormal',
           'Tensao em ${voltage.toStringAsFixed(1)} V. Verifique bateria e alternador.');
     }
@@ -746,7 +747,8 @@ class _DashboardState extends State<Dashboard> {
         'Distancia estimada: ' + tripKm.toStringAsFixed(2) + ' km',
         'Combustivel estimado: ' + estimatedLiters.toStringAsFixed(2) + ' L',
         'DTCs: ' + allCodes.map((e) => e.code + ' (' + e.status + ')').join(', '),
-        'Sensores: ' + values.toString(),
+        'Modulos: ' + moduleDtcs.entries.map((e) => e.key + ': ' + (e.value.isEmpty ? 'sem codigos' : e.value.map((d) => d.code).join(', '))).join(' | '),
+        'Sensores (ultima leitura valida): ' + (lastGoodValues.isEmpty ? values : lastGoodValues).toString(),
         'Leituras nao substituem diagnostico profissional.',
       ];
       doc.addPage(pw.MultiPage(build: (_) => [
@@ -833,7 +835,10 @@ class _DashboardState extends State<Dashboard> {
       lastTripSample = now;
       if (mounted) setState(() {});
       checkAlerts();
-      if (values.isNotEmpty) sessionReadings.add('${DateTime.now().toIso8601String()} ${jsonEncode(values)}');
+      if (values.values.any((v) => v != null)) {
+        sessionReadings.add('${DateTime.now().toIso8601String()} ${jsonEncode(values)}');
+        lastGoodValues = Map.of(values);
+      }
       if (sessionReadings.length >= 20) { await record('Amostras sensores: ${jsonEncode(sessionReadings)}'); sessionReadings.clear(); await saveTrip(); }
     } catch (e) {
       timer?.cancel();
@@ -1202,17 +1207,18 @@ class _DashboardState extends State<Dashboard> {
           label: 'Velocidade', unit: 'km/h', color: accentColor),
     ]),
     const SizedBox(height: 8),
-    Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-      Chip(
+    Row(children: [
+      Expanded(child: Chip(
         avatar: const Icon(Icons.local_gas_station, size: 18),
-        label: Text(fuelPercent == null
+        label: FittedBox(fit: BoxFit.scaleDown, child: Text(fuelPercent == null
             ? 'Combustivel: --'
-            : 'Combustivel: ${fuelPercent!.round()}%')),
-      Chip(
+            : 'Combustivel: ${fuelPercent!.round()}%')))),
+      const SizedBox(width: 8),
+      Expanded(child: Chip(
         avatar: const Icon(Icons.thermostat, size: 18),
-        label: Text(values['05'] == null
+        label: FittedBox(fit: BoxFit.scaleDown, child: Text(values['05'] == null
             ? 'Arrefecimento: --'
-            : 'Arrefecimento: ${values['05']!.round()} °C')),
+            : 'Arrefecimento: ${values['05']!.round()} °C')))),
     ]),
   ]));
 
