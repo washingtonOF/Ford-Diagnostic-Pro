@@ -58,4 +58,18 @@ void main() {
     expect(fuelLitersPerHourFromMaf(5), greaterThan(0));
     expect(instantaneousKmPerLiter(60, 5), 12);
   });
+
+  test('Ignora ISO-TP First Frame incompleto para PID', () {
+    // First Frame: o payload continua em quadros seguintes. Não decodificar.
+    expect(mafGramsPerSecond('7E8 10 08 41 10 01 F4'), isNull);
+  });
+  test('Ignora ISO-TP Consecutive Frame isolado para PID', () {
+    expect(fuelLevelPercent('7E8 21 2F FF 00 00 00 00'), isNull);
+  });
+  test('Ignora ISO-TP segmentado incompleto para DTC', () {
+    expect(parseDtcResponse('7E8 10 08 43 08 05 28 72', '03'), isEmpty);
+  });
+  test('PID valido em single frame CAN continua sendo lido', () {
+    expect(mafGramsPerSecond('7E8 04 41 10 01 F4'), 5);
+  });
 }
