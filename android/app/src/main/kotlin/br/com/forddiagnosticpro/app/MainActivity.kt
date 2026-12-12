@@ -93,7 +93,11 @@ class MainActivity : FlutterActivity() {
                     }
                     "command" -> {
                         val command = args?.get("command") as? String ?: error("Comando ausente")
-                        require(Regex("^(AT[A-Z0-9]*|01[0-9A-F]{2}|0[347A]|0902)$").matches(command)) { "Comando não permitido" }
+                        // Lista fechada de comandos: AT basicos, enderecamento CAN
+                        // (AT SH/CRA), OBD generico (01/02/03/04/07/0A/09) e
+                        // UDS somente leitura (19 = ler DTCs do modulo,
+                        // 22 = ler dado por identificador). Sem escrita UDS.
+                        require(Regex("^(AT[A-Z0-9]*|AT SH [0-9A-F]{3}|AT CRA [0-9A-F]{3}|01[0-9A-F]{2}|02[0-9A-F]{4}|0[347A]|0902|1902[0-9A-F]{2}|22[0-9A-F]{4})$").matches(command)) { "Comando não permitido" }
                         send(command)
                     }
                     else -> error("Método desconhecido: $method")

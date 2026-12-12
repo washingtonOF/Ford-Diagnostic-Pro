@@ -143,3 +143,100 @@ double? fuelLitersPerHour(double? maf, FuelType type) {
   final densityGramsPerLiter = type == FuelType.gasoline ? 745.0 : 789.0;
   return maf * 3600 / (afr * densityGramsPerLiter);
 }
+
+/// Remonta o payload de uma resposta ELM327, incluindo mensagens
+/// ISO-TP de multiplos quadros no formato indexado do ELM327:
+///   014
+///   0: 49 02 01 57 46 30
+///   1: 58 58 ...
+/// Retorna os bytes do payload (sem cabecalho CAN nem PCI ISO-TP),
+/// ou lista vazia se a resposta nao for reconhecida.
+List<int> elmPayloadBytes(String raw) {
+  final lines = raw
+      .toUpperCase()
+      .split(RegExp(r'[\r\n>]+'))
+      .map((l) => l.trim())
+      .where((l) => l.isNotEmpty)
+      .toList();
+  if (lines.isEmpty) return [];
+  // Formato multi-quadro indexado: primeira linha e o comprimento total.
+  final indexed = <int, List<int>>{};
+  int? totalLength;
+  for (final line in lines) {
+    final match = RegExp(r'^([0-9A-F]+):\s*(.*)$').firstMatch(line);
+    if (match != null) {
+      final index = int.parse(match.group(1)!, radix: 16);
+      indexed[index] = _hexBytes(match.group(2)!);
+    } else if (RegExp(r'^[0-9A-F]{3}$').hasMatch(line.replaceAll(' ', ''))) {
+      totalLength = int.parse(line.replaceAll(' ', ''), radix: 16);
+    }
+  }
+  if (indexed.isNotEmpty) {
+    final keys = indexed.keys.toList()..sort();
+    final bytes = <int>[for (final k in keys) ...indexed[k]!];
+    if (totalLength != null && totalLength <= bytes.length) {
+      return bytes.sublist(0, totalLength);
+    }
+    return bytes;
+  }
+  // Quadro unico ou resposta simples: primeira linha valida.
+  for (final line in lines) {
+    final bytes = _elmBytes(line);
+    if (bytes.isNotEmpty) return bytes;
+  }
+  return [];
+}
+
+List<int> _hexBytes(String text) {
+  final hex = text.replaceAll(RegExp(r'[^0-9A-F]'), '');
+  if (hex.length.isOdd) return [];
+  return [
+    for (var i = 0; i < hex.length; i += 2)
+      int.parse(hex.substring(i, i + 2), radix: 16)
+  ];
+}
+
+/// Decodifica o VIN da resposta ao modo 09 PID 02 (49 02 01 + 17 caracteres).
+/// Retorna null se a resposta nao contiver um VIN valido.
+String? decodeVin(String raw) {
+  final bytes = elmPayloadBytes(raw);
+  for (var i = 0; i + 2 < bytes.length; i++) {
+    if (bytes[i] == 0x49 && bytes[i + 1] == 0x02) {
+      final start = i + 3; // 49 02 <quantidade de mensagens>
+      if (start + 17 > bytes.length) return null;
+      final vin = String.fromCharCodes(bytes.sublist(start, start + 17));
+      if (RegExp(r'^[A-HJ-NPR-Z0-9]{17}$').hasMatch(vin)) return vin;
+      return null;
+    }
+  }
+  return null;
+}
+
+/// Estado dos monitores de prontidao (PID 0101).
+class ReadinessInfo {
+  final bool milOn;
+  final int dtcCount;
+  final int monitorsReady;
+  final int monitorsTotal;
+  const ReadinessInfo(
+      this.milOn, this.dtcCount, this.monitorsReady, this.monitorsTotal);
+}
+
+/// Interpreta a resposta 41 01 A B C D: bit 7 de A = MIL acesa,
+/// bits 0-6 de A = numero de DTCs, C/D = monitores suportados/prontos.
+ReadinessInfo? parseReadiness(String raw) {
+  final data = _pidData(raw, 0x01, 4);
+  if (data == null) return null;
+  final a = data[0];
+  final supported = data[2];
+  final ready = data[3];
+  var total = 0;
+  var done = 0;
+  for (var bit = 0; bit < 8; bit++) {
+    if ((supported & (1 << bit)) != 0) {
+      total++;
+      if ((ready & (1 << bit)) == 0) done++;
+    }
+  }
+  return ReadinessInfo((a & 0x80) != 0, a & 0x7F, done, total);
+}

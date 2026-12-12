@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'obd_v08.dart' as v08;
+import 'ford_uds.dart' as uds;
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -64,6 +65,10 @@ double? decodePidValue(String pid, String response) {
     case '0F': return (a - 40).toDouble();
     case '04': return a * 100 / 255;
     case '42': return b == null ? null : (a * 256 + b) / 1000;
+    case '11': return a * 100 / 255;
+    case '0E': return a / 2 - 64;
+    case '0B': return a.toDouble();
+    case '46': return (a - 40).toDouble();
     default: return null;
   }
 }
@@ -77,6 +82,10 @@ String formatPid(String pid, double? value) {
     case '0F': return '${value.round()} °C';
     case '04': return '${value.toStringAsFixed(1)} %';
     case '42': return '${value.toStringAsFixed(2)} V';
+    case '11': return '${value.toStringAsFixed(1)} %';
+    case '0E': return '${value.toStringAsFixed(1)}°';
+    case '0B': return '${value.round()} kPa';
+    case '46': return '${value.round()} °C';
     default: return value.toStringAsFixed(1);
   }
 }
@@ -125,6 +134,12 @@ class _DashboardState extends State<Dashboard> {
   String adapterInfo = 'Não identificado';
   String protocolInfo = 'Não identificado';
   String vin = 'Não consultado';
+  v08.ReadinessInfo? readiness;
+  final Map<String, String> freezeFrame = {};
+  final Map<String, List<uds.ModuleDtc>> moduleDtcs = {};
+  final Set<String> modulesResponded = {};
+  bool readingModules = false;
+  String moduleProgress = '';
   bool discovering = false;
   final sessionReadings = <String>[];
   final List<double> speedSamples = [];
@@ -142,7 +157,7 @@ class _DashboardState extends State<Dashboard> {
   bool editingPanel = false;
   bool showVehicleBanner = true;
   bool compactSensors = false;
-  final List<String> sensorOrder = ['05', '0C', '42', '0D', '0F', '04'];
+  final List<String> sensorOrder = ['05', '0C', '42', '0D', '0F', '04', '11', '0E', '0B', '46'];
   final Set<String> hiddenSensors = <String>{};
   bool connected = false, busy = false;
   String? lastAddress;
@@ -154,7 +169,9 @@ class _DashboardState extends State<Dashboard> {
   String status = 'Desconectado';
   Timer? timer;
   final pids = const {'05':'Temperatura motor', '0C':'Rotação', '0D':'Velocidade',
-    '42':'Tensão módulo', '0F':'Temperatura admissão', '04':'Carga calculada'};
+    '42':'Tensão módulo', '0F':'Temperatura admissão', '04':'Carga calculada',
+    '11':'Acelerador', '0E':'Avanço ignição', '0B':'Pressão admissão',
+    '46':'Temperatura ambiente'};
 
   @override
   void initState() {
@@ -218,7 +235,7 @@ class _DashboardState extends State<Dashboard> {
 
   void resetPanel() {
     setState(() {
-      sensorOrder..clear()..addAll(['05', '0C', '42', '0D', '0F', '04']);
+      sensorOrder..clear()..addAll(['05', '0C', '42', '0D', '0F', '04', '11', '0E', '0B', '46']);
       hiddenSensors.clear();
     });
     savePanelPreferences();
@@ -282,6 +299,7 @@ class _DashboardState extends State<Dashboard> {
         }
         if ((mask & 1) == 0) break;
       }
+      readiness = v08.parseReadiness(await obd.command('0101'));
       await record('Descoberta: ${supported.length} PIDs anunciados; adaptador $adapterInfo; protocolo $protocolInfo');
     } catch (e) { report(e); }
     finally { if (mounted) setState(() => discovering = false); }
@@ -292,9 +310,9 @@ class _DashboardState extends State<Dashboard> {
     setState(() => busy = true);
     try {
       final raw = await obd.command('0902');
-      // O VIN pode chegar fragmentado em quadros ISO-TP; preservar resposta para inspeção.
-      vin = raw.trim();
-      await record('Identificação veículo (resposta bruta modo 09): $vin');
+      // VIN pode chegar fragmentado em quadros ISO-TP: remontar e decodificar.
+      vin = v08.decodeVin(raw) ?? raw.trim();
+      await record('Identificação veículo (VIN modo 09): $vin');
     } catch (e) { report(e); }
     finally { if (mounted) setState(() => busy = false); }
   }
@@ -350,6 +368,106 @@ class _DashboardState extends State<Dashboard> {
         timer?.cancel();
         timer = Timer.periodic(const Duration(seconds: 3), (_) => poll());
       }
+    }
+  }
+
+  /// Pausa o polling e aguarda a leitura atual terminar (exclusividade).
+  Future<void> pausePolling() async {
+    timer?.cancel();
+    final deadline = DateTime.now().add(const Duration(seconds: 15));
+    while (polling && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (polling) throw StateError('Comunicação ocupada; tente novamente.');
+  }
+
+  void resumePolling() {
+    if (connected) {
+      timer?.cancel();
+      timer = Timer.periodic(const Duration(seconds: 3), (_) => poll());
+    }
+  }
+
+  /// Freeze frame (modo 02): retrato dos sensores quando a falha foi gravada.
+  Future<void> readFreezeFrame() async {
+    if (!connected || busy || discovering) return;
+    setState(() => busy = true);
+    try {
+      await pausePolling();
+      final result = <String, String>{};
+      final dtcRaw = await obd.command('020200');
+      final dtcData = obdData(dtcRaw, '42', '02');
+      if (dtcData != null && dtcData.length >= 6) {
+        final word = int.tryParse(dtcData.substring(2, 6), radix: 16) ?? 0;
+        if (word != 0) {
+          final prefix = 'PCBU'[(word >> 14) & 3];
+          result['Falha do freeze frame'] =
+              '$prefix${(word >> 12) & 3}${(word & 0x0FFF).toRadixString(16).toUpperCase().padLeft(3, '0')}';
+        }
+      }
+      for (final pid in ['05', '0C', '0D', '04', '11']) {
+        final raw = await obd.command('02${pid}00');
+        final data = obdData(raw, '42', pid);
+        if (data == null || data.length < 2) continue;
+        // Apos 42 <pid> vem o numero do quadro (00); o restante e o dado.
+        final value = decodePidValue(pid, '41$pid${data.substring(2)}');
+        if (value != null) result[pids[pid]!] = formatPid(pid, value);
+      }
+      if (!mounted) return;
+      setState(() {
+        freezeFrame..clear()..addAll(result);
+        status = result.isEmpty
+            ? 'Freeze frame: nenhum dado armazenado'
+            : 'Freeze frame lido (${result.length} itens)';
+      });
+      await record('Freeze frame: $result');
+    } catch (e) { report(e); }
+    finally {
+      if (mounted) setState(() => busy = false);
+      resumePolling();
+    }
+  }
+
+  /// Le DTCs de cada modulo HS-CAN via UDS 0x19 (somente leitura).
+  /// Endereca o modulo com AT SH/AT CRA e restaura o modo funcional ao fim.
+  Future<void> readModuleDtcs() async {
+    if (!connected || busy || discovering) return;
+    setState(() { busy = true; readingModules = true; });
+    try {
+      await pausePolling();
+      final found = <String, List<uds.ModuleDtc>>{};
+      final responded = <String>{};
+      for (final module in uds.hsCanModules) {
+        if (mounted) {
+          setState(() => moduleProgress =
+              'Consultando ${module.id} (${module.name})...');
+        }
+        await obd.command('AT SH ${module.txId}');
+        await obd.command('AT CRA ${module.rxId}');
+        final raw = await obd.command('1902FF');
+        if (uds.udsModuleResponded(raw)) {
+          responded.add(module.id);
+          found[module.id] = uds.parseUdsDtcResponse(raw, module.id);
+        }
+        await record('Modulo ${module.id} UDS 19 | bruto: ${raw.trim()}');
+      }
+      if (!mounted) return;
+      setState(() {
+        moduleDtcs..clear()..addAll(found);
+        modulesResponded..clear()..addAll(responded);
+        status = 'Modulos consultados: ${responded.length} responderam';
+      });
+    } catch (e) { report(e); }
+    finally {
+      // Restaura enderecamento funcional generico (7DF) e filtro automatico.
+      try {
+        await obd.command('AT AR');
+        await obd.command('AT SH 7DF');
+      } catch (_) {}
+      if (mounted) {
+        setState(() { busy = false; readingModules = false; moduleProgress = ''; });
+      }
+      resumePolling();
     }
   }
 
@@ -635,7 +753,7 @@ class _DashboardState extends State<Dashboard> {
           OutlinedButton(onPressed: busy || polling || discovering ? null : discover,
             child: const Text('Descobrir PIDs')),
           OutlinedButton(onPressed: busy || polling || discovering ? null : readVin,
-            child: const Text('Consultar VIN bruto')),
+            child: const Text('Consultar VIN')),
         ]),
       ],
       const SizedBox(height: 8),
@@ -670,6 +788,10 @@ class _DashboardState extends State<Dashboard> {
       case '42': return Icons.battery_charging_full;
       case '0D': return Icons.route;
       case '0F': return Icons.air;
+      case '11': return Icons.pedal_bike;
+      case '0E': return Icons.timeline;
+      case '0B': return Icons.compress;
+      case '46': return Icons.thermostat_outlined;
       default: return Icons.analytics;
     }
   }
@@ -930,13 +1052,78 @@ class _DashboardState extends State<Dashboard> {
       const Text('Códigos 03, 07 e 0A exibidos e armazenados. Acesso aprimorado ao TCM ainda não disponível.',
         style: TextStyle(color: Colors.white60, fontSize: 12)),
     ])),
+    sectionTitle('Prontidão e freeze frame', Icons.fact_check_outlined),
+    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (readiness == null)
+        const Text('Monitores de prontidão: conecte para consultar (PID 0101).')
+      else ...[
+        Text(readiness!.milOn
+            ? 'Luz de injeção (MIL): ACESA'
+            : 'Luz de injeção (MIL): apagada',
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: readiness!.milOn ? Colors.amberAccent : null)),
+        Text('DTCs confirmados informados pela ECU: ${readiness!.dtcCount}'),
+        Text('Monitores prontos: ${readiness!.monitorsReady}/${readiness!.monitorsTotal}'),
+      ],
+      const SizedBox(height: 12),
+      OutlinedButton.icon(
+        onPressed: connected && !busy && !polling && !discovering
+            ? readFreezeFrame : null,
+        icon: const Icon(Icons.camera_alt_outlined),
+        label: const Text('Ler freeze frame (modo 02)')),
+      if (freezeFrame.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        for (final entry in freezeFrame.entries)
+          Text('${entry.key}: ${entry.value}'),
+      ],
+    ])),
+    sectionTitle('Módulos Ford (HS-CAN)', Icons.memory),
+    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('Leitura de falhas por módulo via UDS, somente leitura. '
+        'PCM, TCM, ABS, direção e airbag ficam na rede HS-CAN.',
+        style: TextStyle(color: Colors.white70, fontSize: 12)),
+      const SizedBox(height: 12),
+      FilledButton.icon(
+        onPressed: connected && !busy && !polling && !discovering
+            ? readModuleDtcs : null,
+        icon: const Icon(Icons.hub_outlined),
+        label: const Text('Ler falhas dos módulos')),
+      if (readingModules) ...[
+        const SizedBox(height: 12),
+        const LinearProgressIndicator(),
+        const SizedBox(height: 8),
+        Text(moduleProgress),
+      ],
+      for (final module in uds.hsCanModules)
+        if (modulesResponded.contains(module.id) ||
+            moduleDtcs.containsKey(module.id)) ...[
+          const Divider(),
+          Text('${module.id} — ${module.name}',
+            style: const TextStyle(fontWeight: FontWeight.bold)),
+          if (!modulesResponded.contains(module.id))
+            const Text('Sem resposta do módulo.')
+          else if ((moduleDtcs[module.id] ?? []).isEmpty)
+            const Text('Nenhuma falha armazenada.')
+          else
+            for (final dtc in moduleDtcs[module.id]!)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.warning_amber_rounded,
+                    color: Colors.amber),
+                title: Text('${dtc.code} • ${dtc.statusLabel}'),
+                subtitle: Text(dtc.description),
+              ),
+        ],
+    ])),
     sectionTitle('PowerShift DPS6 / TCM', Icons.settings),
     panel(child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text('Monitoramento avançado Ford — em desenvolvimento',
         style: TextStyle(fontWeight: FontWeight.bold, color: Colors.amberAccent)),
       SizedBox(height: 8),
-      Text('Leitura específica de TCM, temperatura da transmissão, '
-        'atuadores, adaptações e procedimentos de aprendizagem ainda NÃO estão disponíveis.'),
+      Text('As falhas do TCM já podem ser lidas acima, por módulo. '
+        'Temperatura da transmissão, atuadores, adaptações e procedimentos '
+        'de aprendizagem ainda NÃO estão disponíveis.'),
       SizedBox(height: 8),
       Text('Não execute comandos de programação ou testes ativos com adaptador não validado.',
         style: TextStyle(color: Colors.white70)),
