@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'obd_v08.dart' as v08;
 import 'ford_uds.dart' as uds;
-import 'car_3d.dart' as car3d;
 import 'incrementos.dart' as inc;
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
@@ -145,7 +144,6 @@ class _DashboardState extends State<Dashboard> {
   final TextEditingController didController = TextEditingController();
   String didModuleId = 'TCM';
   String didResult = '';
-  String? selectedModule3d;
   inc.DriveMode driveMode = inc.DriveMode.normal;
   final Set<String> shownAlerts = {};
   int oilLastChangeKm = 0;
@@ -1705,44 +1703,6 @@ class _DashboardState extends State<Dashboard> {
                 subtitle: Text(dtc.description),
               ),
         ],
-    ])),
-    sectionTitle('Mapa 3D do veículo', Icons.view_in_ar),
-    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('Arraste para girar o carro. Toque num módulo para ver o '
-        'estado dele. Vermelho = falha armazenada, verde = sem falhas, '
-        'cinza = ainda não consultado.',
-        style: TextStyle(color: Colors.white70, fontSize: 12)),
-      car3d.Car3DView(
-        markers: [
-          for (final module in uds.hsCanModules)
-            car3d.ModuleMarker(
-              module.id,
-              car3d.moduleLabels[module.id] ?? module.id,
-              car3d.modulePositions[module.id]!,
-              !modulesResponded.contains(module.id)
-                  ? car3d.ModuleVisualState.unknown
-                  : (moduleDtcs[module.id] ?? []).isEmpty
-                      ? car3d.ModuleVisualState.ok
-                      : car3d.ModuleVisualState.fault,
-            ),
-        ],
-        selectedId: selectedModule3d,
-        onSelect: (id) => setState(() => selectedModule3d = id),
-      ),
-      if (selectedModule3d != null) ...[
-        const Divider(),
-        Text(
-          '${selectedModule3d!} — '
-          '${uds.hsCanModules.firstWhere((m) => m.id == selectedModule3d).name}',
-          style: const TextStyle(fontWeight: FontWeight.bold)),
-        if (!modulesResponded.contains(selectedModule3d))
-          const Text('Ainda não consultado. Use "Ler falhas dos módulos" acima.')
-        else if ((moduleDtcs[selectedModule3d] ?? []).isEmpty)
-          const Text('Nenhuma falha armazenada neste módulo.')
-        else
-          for (final dtc in moduleDtcs[selectedModule3d]!)
-            Text('${dtc.code} • ${dtc.statusLabel} — ${dtc.description}'),
-      ],
     ])),
     sectionTitle('Explorador de DID (descoberta)', Icons.search),
     panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
