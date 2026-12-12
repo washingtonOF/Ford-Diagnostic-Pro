@@ -742,6 +742,8 @@ class _DashboardState extends State<Dashboard> {
       await record('Modo 04: ' + response);
       if (!RegExp(r'(^|[^0-9A-F])44([^0-9A-F]|$)').hasMatch(response) &&
           !RegExp(r'^44(?:00)*>?').hasMatch(response.trim())) {
+        throw StateError('A ECU não confirmou a limpeza (resposta: $response).');
+      }
       final reread = await obd.command('03');
       if (reread.trim().isEmpty || reread.toUpperCase().contains('ERROR') ||
           reread.toUpperCase().contains('NO DATA')) {
