@@ -8,6 +8,7 @@ import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -62,21 +63,41 @@ class MainActivity : FlutterActivity() {
                         val address = args?.get("address") as? String ?: error("Endereço ausente")
                         socket?.close()
                         val device = adapter()?.getRemoteDevice(address) ?: error("Bluetooth indisponível")
-                        // Sem varredura: conexao com dispositivo ja pareado
-                        try {
-                            socket = device.createRfcommSocketToServiceRecord(uuid)
-                            socket!!.connect()
-                        } catch (first: IOException) {
-                            try { socket?.close() } catch (_: Exception) {}
-                            socket = null
-                            throw IOException("Falha ao conectar ao ELM327 pareado: ${first.message}")
+                        // Sem varredura: conexao com dispositivo ja pareado.
+                        // connect() nao tem timeout proprio: roda em thread separada
+                        // e fecha o socket se passar de 10s, desbloqueando a chamada.
+                        val candidate = device.createRfcommSocketToServiceRecord(uuid)
+                        var failure: IOException? = null
+                        val connector = Thread {
+                            try { candidate.connect() } catch (e: IOException) { failure = e }
                         }
+                        connector.start()
+                        connector.join(10_000)
+                        if (connector.isAlive) {
+                            try { candidate.close() } catch (_: Exception) {}
+                            connector.join(2_000)
+                            throw IOException("Tempo esgotado ao conectar ao ELM327 pareado")
+                        }
+                        if (failure != null) {
+                            try { candidate.close() } catch (_: Exception) {}
+                            throw IOException("Falha ao conectar ao ELM327 pareado: ${failure!!.message}")
+                        }
+                        socket = candidate
+                        runOnUiThread { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
                         null
                     }
-                    "disconnect" -> { socket?.close(); socket = null; null }
+                    "disconnect" -> {
+                        socket?.close(); socket = null
+                        runOnUiThread { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                        null
+                    }
                     "command" -> {
                         val command = args?.get("command") as? String ?: error("Comando ausente")
-                        require(Regex("^(AT[A-Z0-9]*|01[0-9A-F]{2}|0[347A]|0902)$").matches(command)) { "Comando não permitido" }
+                        // Lista fechada de comandos: AT basicos, enderecamento CAN
+                        // (AT SH/CRA), OBD generico (01/02/03/04/07/0A/09) e
+                        // UDS somente leitura (19 = ler DTCs do modulo,
+                        // 22 = ler dado por identificador). Sem escrita UDS.
+                        require(Regex("^(AT[A-Z0-9]*|AT SH [0-9A-F]{3}|AT CRA [0-9A-F]{3}|01[0-9A-F]{2}|02[0-9A-F]{4}|0[347A]|0902|1902[0-9A-F]{2}|22[0-9A-F]{4})$").matches(command)) { "Comando não permitido" }
                         send(command)
                     }
                     else -> error("Método desconhecido: $method")

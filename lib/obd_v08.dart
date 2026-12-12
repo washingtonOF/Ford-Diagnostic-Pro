@@ -9,12 +9,48 @@ class DiagnosticCode {
   }).toString();
 }
 const dtcDescriptionsPt = <String, String>{
-  'P0805': 'Falha no circuito do sensor de posição da embreagem',
-  'P2872': 'Embreagem A presa na posição engatada',
+  'P0087': 'Pressão do trilho de combustível muito baixa',
+  'P0101': 'Desempenho/faixa do sensor de fluxo de ar (MAF)',
+  'P0102': 'Sinal baixo do sensor de fluxo de ar (MAF)',
+  'P0113': 'Sinal alto do sensor de temperatura do ar de admissão',
+  'P0128': 'Temperatura do líquido de arrefecimento abaixo do esperado (termostato)',
+  'P0131': 'Sinal baixo da sonda de oxigênio (banco 1, sensor 1)',
+  'P0171': 'Mistura pobre (banco 1)',
+  'P0172': 'Mistura rica (banco 1)',
   'P0219': 'Condição de rotação excessiva do motor',
   'P0232': 'Sinal alto no circuito secundário da bomba de combustível',
+  'P0300': 'Falhas de ignição aleatórias/múltiplas detectadas',
+  'P0301': 'Falha de ignição no cilindro 1',
+  'P0302': 'Falha de ignição no cilindro 2',
+  'P0303': 'Falha de ignição no cilindro 3',
+  'P0304': 'Falha de ignição no cilindro 4',
+  'P0325': 'Circuito do sensor de detonação',
+  'P0335': 'Circuito do sensor de posição do virabrequim',
+  'P0340': 'Circuito do sensor de posição do comando de válvulas',
+  'P0401': 'Fluxo insuficiente de recirculação de gases (EGR)',
+  'P0420': 'Eficiência do catalisador abaixo do limite (banco 1)',
+  'P0442': 'Vazamento pequeno no sistema de emissões evaporativas',
+  'P0455': 'Vazamento grande no sistema de emissões evaporativas',
+  'P0500': 'Sensor de velocidade do veículo',
+  'P0562': 'Tensão do sistema muito baixa',
+  'P0563': 'Tensão do sistema muito alta',
+  'P0606': 'Processador do módulo de controle do motor',
+  'P0700': 'Falha solicitada pelo módulo de controle da transmissão',
+  'P0715': 'Circuito do sensor de velocidade de entrada da transmissão',
+  'P0720': 'Circuito do sensor de velocidade de saída da transmissão',
+  'P0730': 'Relação de marcha incorreta',
+  'P0741': 'Desempenho do embreagem do conversor de torque',
+  'P0805': 'Falha no circuito do sensor de posição da embreagem',
+  'P0850': 'Circuito do interruptor de ponto morto',
+  'P2122': 'Sinal baixo do sensor de posição do pedal do acelerador',
+  'P2138': 'Correlação de tensão do sensor de posição do pedal do acelerador',
   'P2610': 'Desempenho do temporizador interno de desligamento do módulo do motor',
+  'P2872': 'Embreagem A presa na posição engatada',
   'P0043': 'Circuito de controle do aquecedor da sonda de oxigênio com sinal baixo (banco 1, sensor 3)',
+  'U0100': 'Perda de comunicação com o módulo de controle do motor (PCM)',
+  'U0101': 'Perda de comunicação com o módulo de controle da transmissão (TCM)',
+  'U0121': 'Perda de comunicação com o módulo do ABS',
+  'U0140': 'Perda de comunicação com o módulo de carroceria (BCM)',
 };
 String descriptionForDtc(String code) =>
     dtcDescriptionsPt[code] ?? 'Descrição não cadastrada. Consulte a documentação técnica.';
@@ -106,4 +142,128 @@ double? fuelLitersPerHour(double? maf, FuelType type) {
   final afr = type == FuelType.gasoline ? 14.7 : 9.0;
   final densityGramsPerLiter = type == FuelType.gasoline ? 745.0 : 789.0;
   return maf * 3600 / (afr * densityGramsPerLiter);
+}
+
+/// Remonta o payload de uma resposta ELM327, incluindo mensagens
+/// ISO-TP de multiplos quadros no formato indexado do ELM327:
+///   014
+///   0: 49 02 01 57 46 30
+///   1: 58 58 ...
+/// Retorna os bytes do payload (sem cabecalho CAN nem PCI ISO-TP),
+/// ou lista vazia se a resposta nao for reconhecida.
+List<int> elmPayloadBytes(String raw) {
+  final lines = raw
+      .toUpperCase()
+      .split(RegExp(r'[\r\n>]+'))
+      .map((l) => l.trim())
+      .where((l) => l.isNotEmpty)
+      .toList();
+  if (lines.isEmpty) return [];
+  // Formato multi-quadro indexado: primeira linha e o comprimento total.
+  final indexed = <int, List<int>>{};
+  int? totalLength;
+  for (final line in lines) {
+    final match = RegExp(r'^([0-9A-F]+):\s*(.*)$').firstMatch(line);
+    if (match != null) {
+      final index = int.parse(match.group(1)!, radix: 16);
+      indexed[index] = _hexBytes(match.group(2)!);
+    } else if (RegExp(r'^[0-9A-F]{3}$').hasMatch(line.replaceAll(' ', ''))) {
+      totalLength = int.parse(line.replaceAll(' ', ''), radix: 16);
+    }
+  }
+  if (indexed.isNotEmpty) {
+    final keys = indexed.keys.toList()..sort();
+    final bytes = <int>[for (final k in keys) ...indexed[k]!];
+    if (totalLength != null && totalLength <= bytes.length) {
+      return bytes.sublist(0, totalLength);
+    }
+    return bytes;
+  }
+  // Quadro unico ou resposta simples: primeira linha valida.
+  for (final line in lines) {
+    final bytes = _elmBytes(line);
+    if (bytes.isNotEmpty) return bytes;
+  }
+  return [];
+}
+
+List<int> _hexBytes(String text) {
+  final hex = text.replaceAll(RegExp(r'[^0-9A-F]'), '');
+  if (hex.length.isOdd) return [];
+  return [
+    for (var i = 0; i < hex.length; i += 2)
+      int.parse(hex.substring(i, i + 2), radix: 16)
+  ];
+}
+
+/// Decodifica o VIN da resposta ao modo 09 PID 02 (49 02 01 + 17 caracteres).
+/// Retorna null se a resposta nao contiver um VIN valido.
+String? decodeVin(String raw) {
+  final bytes = elmPayloadBytes(raw);
+  for (var i = 0; i + 2 < bytes.length; i++) {
+    if (bytes[i] == 0x49 && bytes[i + 1] == 0x02) {
+      final start = i + 3; // 49 02 <quantidade de mensagens>
+      if (start + 17 > bytes.length) return null;
+      final vin = String.fromCharCodes(bytes.sublist(start, start + 17));
+      if (RegExp(r'^[A-HJ-NPR-Z0-9]{17}$').hasMatch(vin)) return vin;
+      return null;
+    }
+  }
+  return null;
+}
+
+/// Estado dos monitores de prontidao (PID 0101).
+class ReadinessInfo {
+  final bool milOn;
+  final int dtcCount;
+  final int monitorsReady;
+  final int monitorsTotal;
+  const ReadinessInfo(
+      this.milOn, this.dtcCount, this.monitorsReady, this.monitorsTotal);
+}
+
+/// Interpreta a resposta 41 01 A B C D: bit 7 de A = MIL acesa,
+/// bits 0-6 de A = numero de DTCs, C/D = monitores suportados/prontos.
+ReadinessInfo? parseReadiness(String raw) {
+  final data = _pidData(raw, 0x01, 4);
+  if (data == null) return null;
+  final a = data[0];
+  final supported = data[2];
+  final ready = data[3];
+  var total = 0;
+  var done = 0;
+  for (var bit = 0; bit < 8; bit++) {
+    if ((supported & (1 << bit)) != 0) {
+      total++;
+      if ((ready & (1 << bit)) == 0) done++;
+    }
+  }
+  return ReadinessInfo((a & 0x80) != 0, a & 0x7F, done, total);
+}
+
+/// Relacoes totais (marcha x diferencial) do PowerShift DPS6 do
+/// New Fiesta 1.6: marchas 3,917/2,429/1,436/1,021/0,867/0,702,
+/// diferencial 4,105 (1a, 2a, 5a, 6a) e 4,588 (3a, 4a, re).
+const dps6TotalRatios = <double>[16.079, 9.971, 6.588, 4.684, 3.559, 2.882];
+
+/// Estima a marcha engatada (1 a 6) pela relacao entre rotacao do motor
+/// e velocidade do veiculo. Retorna null parado, em neutro ou durante a
+/// troca (embreagem deslizando, relacao entre duas marchas).
+/// [tireCircumferenceM] e a circunferencia efetiva do pneu; calibrar apos
+/// teste real se o indicador errar de forma consistente.
+int? estimateGear(double rpm, double speedKmh,
+    {double tireCircumferenceM = 1.86}) {
+  if (speedKmh < 5 || rpm < 900) return null;
+  final ratio = rpm * tireCircumferenceM * 60 / (speedKmh * 1000);
+  var bestGear = 0;
+  var bestDiff = double.infinity;
+  for (var i = 0; i < dps6TotalRatios.length; i++) {
+    final diff = (ratio - dps6TotalRatios[i]).abs() / dps6TotalRatios[i];
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestGear = i + 1;
+    }
+  }
+  // Tolerancia de 10%: a menor distancia entre marchas vizinhas e ~23%.
+  return bestDiff <= 0.10 ? bestGear : null;
 }

@@ -1,15 +1,21 @@
 # Ford Diagnostic Pro — Flutter + Android Bluetooth Classic
 
-Aplicativo Android de diagnóstico **somente leitura**, voltado ao **Ford New Fiesta SE 1.6 Sigma 2013/2014 PowerShift DPS6**.
+Aplicativo Android de diagnóstico OBD-II genérico, voltado ao **Ford New Fiesta SE 1.6 Sigma 2013/2014 PowerShift DPS6**. A única escrita permitida é a limpeza de falhas genéricas (modo 04), com confirmação e travas de segurança.
 
 ## Funcionalidades implementadas
 
 - Lista adaptadores Bluetooth **já pareados** pelo Android e conecta por RFCOMM SPP ao ELM327 azul.
 - Inicialização ELM327, identificação (`ATI`), protocolo (`ATDP`), descoberta de PIDs genéricos suportados.
-- Sensores genéricos: temperatura, RPM, velocidade, carga, temperatura de admissão e tensão da ECU quando anunciados.
-- Leitura de DTCs genéricos modo 03; consulta bruta de pendentes (07), permanentes (0A) e VIN (0902).
-- Histórico persistente via `shared_preferences`, limitado a 1.000 entradas.
-- Não implementa diagnóstico de módulos Ford TCM/ABS/BCM nem testes ativos. Não apaga falhas.
+- Sensores genéricos: temperatura, RPM, velocidade, carga, temperatura de admissão, tensão da ECU, acelerador, avanço de ignição, pressão de admissão e temperatura ambiente quando anunciados.
+- Prontidão dos monitores e luz MIL (PID 0101), freeze frame (modo 02) e VIN decodificado com remontagem ISO-TP.
+- Leitura de falhas por módulo Ford na rede HS-CAN via UDS somente leitura (PCM, TCM, ABS, direção elétrica e airbag), com endereçamento CAN por módulo.
+- Indicador de marcha estimada do PowerShift DPS6 (relação rotação x velocidade, com as relações reais das marchas e do diferencial; não é leitura direta do TCM).
+- Leitura de DTCs genéricos modos 03, 07 e 0A, com descrição em português para códigos comuns e pesquisa do código no Google; VIN bruto (0902).
+- Limpeza de falhas genéricas (modo 04) somente com veículo parado, velocidade zero e RPM zero confirmados pelo veículo, confirmação do usuário e releitura do modo 03 depois.
+- Reconexão automática ao último adaptador após queda de comunicação (até 5 tentativas) e tela mantida acesa enquanto conectado.
+- Estatísticas de viagem persistentes (distância e combustível estimado por MAF), com botão para zerar.
+- Histórico persistente via `shared_preferences`, limitado a 1.000 entradas, com exportação em PDF e cópia para a área de transferência.
+- Não implementa diagnóstico de módulos Ford TCM/ABS/BCM, testes ativos, codificação ou adaptações.
 
 ## Preparar no VS Code (Windows)
 
@@ -60,7 +66,7 @@ Crie o repositório vazio no GitHub antes de executar `git push`; substitua `SEU
 - Ainda não houve teste físico com seu adaptador. Clones ELM327 variam em estabilidade e protocolos.
 - Os módulos Ford proprietários podem exigir HS-CAN/MS-CAN e hardware compatível. Não garantimos acesso ao TCM com o ELM327 azul.
 - O leitor DTC básico é preliminar e precisa ser validado com respostas reais antes de ser usado como diagnóstico conclusivo.
-- Sem comandos de apagamento, codificação, adaptação ou atuação.
+- Sem codificação, adaptação ou testes ativos. A limpeza do modo 04 apaga também freeze frame e monitores de prontidão; não corrige defeitos nem limpa falhas específicas do TCM.
 
 
 ## V0.4 — catálogo Ford e roteiro de implementação avançada
