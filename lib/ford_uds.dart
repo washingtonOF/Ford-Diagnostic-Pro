@@ -21,6 +21,15 @@ const hsCanModules = <FordModuleTarget>[
   FordModuleTarget('RCM', 'Airbag e retencao', '737', '73F'),
 ];
 
+/// Modulos MS-CAN (exigem adaptador com chave HS/MS na posicao MS).
+const msCanModules = <FordModuleTarget>[
+  FordModuleTarget('BCM', 'Carroceria e eletrica', '726', '72E'),
+  FordModuleTarget('IPC', 'Painel de instrumentos', '720', '728'),
+  FordModuleTarget('HVAC', 'Ar-condicionado', '733', '73B'),
+  FordModuleTarget('PAM', 'Sensores de estacionamento', '736', '73E'),
+  FordModuleTarget('APIM', 'Multimidia e Sync', '7D0', '7D8'),
+];
+
 /// DTC lido de um modulo via UDS (servico 0x19).
 class ModuleDtc {
   final String moduleId;

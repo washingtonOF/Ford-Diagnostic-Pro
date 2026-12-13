@@ -206,3 +206,70 @@ class _GaugePainter extends CustomPainter {
   bool shouldRepaint(_GaugePainter old) =>
       old.value != value || old.max != max || old.color != color;
 }
+
+/// Interpretacao eletrica simples a partir da tensao e do RPM.
+String electricalStatus({double? voltage, double? rpm}) {
+  if (voltage == null) return 'Sem leitura de tensao.';
+  final running = (rpm ?? 0) > 400;
+  if (running) {
+    if (voltage >= 13.2 && voltage <= 14.8) {
+      return 'Alternador carregando bem (${voltage.toStringAsFixed(1)} V).';
+    }
+    if (voltage < 13.2) {
+      return 'Motor ligado e tensao baixa (${voltage.toStringAsFixed(1)} V): possivel alternador, correia ou bateria fraca.';
+    }
+    return 'Tensao alta com motor ligado (${voltage.toStringAsFixed(1)} V): possivel regulador do alternador.';
+  }
+  if (voltage >= 12.4) return 'Bateria em repouso boa (${voltage.toStringAsFixed(1)} V).';
+  if (voltage >= 12.0) return 'Bateria em repouso regular (${voltage.toStringAsFixed(1)} V); observe a partida.';
+  return 'Bateria em repouso fraca (${voltage.toStringAsFixed(1)} V): pode falhar na partida.';
+}
+
+/// Interpretacao mecanica simples: arrefecimento e carga do motor.
+String mechanicalStatus({double? coolant, double? intake, double? load}) {
+  final parts = <String>[];
+  if (coolant != null) {
+    if (coolant < 70) {
+      parts.add('Motor ainda frio (${coolant.round()} °C).');
+    } else if (coolant <= 100) {
+      parts.add('Arrefecimento normal (${coolant.round()} °C).');
+    } else if (coolant < 105) {
+      parts.add('Arrefecimento alto (${coolant.round()} °C): observe ventoinha e nivel.');
+    } else {
+      parts.add('SUPERAQUECIMENTO (${coolant.round()} °C): pare e nao abra a tampa quente.');
+    }
+  }
+  if (intake != null && coolant != null && intake > coolant + 5) {
+    parts.add('Ar de admissao muito quente para o motor atual.');
+  }
+  if (load != null) parts.add('Carga do motor: ${load.round()}%.');
+  return parts.isEmpty ? 'Sem leitura mecanica.' : parts.join(' ');
+}
+
+/// Avalia o arrefecimento/ventoinha pelo pico e pela temperatura atual.
+String coolingFanStatus({double? coolant, double? coolantMax}) {
+  if (coolant == null) return 'Sem leitura de arrefecimento.';
+  final peak = coolantMax ?? coolant;
+  if (peak >= 105) {
+    return 'Pico de ${peak.round()} °C: alto. Confira ventoinha, nivel e valvula termostatica.';
+  }
+  if (peak >= 98 && coolant <= peak - 5) {
+    return 'Ventoinha provavelmente atuou: pico ${peak.round()} °C, agora ${coolant.round()} °C.';
+  }
+  if (coolant >= 98) {
+    return 'Perto da temperatura da ventoinha (${coolant.round()} °C). Observe se ela liga e a temperatura cai.';
+  }
+  return 'Ainda nao chegou na temperatura da ventoinha (${coolant.round()} °C).';
+}
+
+/// Queda de tensao com o carro parado indica consumo parasita ou bateria.
+String parasiticStatus({double? voltageStart, double? voltageNow}) {
+  if (voltageStart == null || voltageNow == null) {
+    return 'Conecte com o motor desligado e deixe alguns minutos para avaliar.';
+  }
+  final drop = voltageStart - voltageNow;
+  if (drop >= 0.3) {
+    return 'Tensao caiu ${drop.toStringAsFixed(1)} V parado: possivel consumo parasita ou bateria fraca.';
+  }
+  return 'Tensao estavel parado (queda de ${drop.toStringAsFixed(1)} V).';
+}
