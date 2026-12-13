@@ -135,6 +135,11 @@ class _DashboardState extends State<Dashboard> {
   String adapterInfo = 'Não identificado';
   String protocolInfo = 'Não identificado';
   String vin = 'Não consultado';
+  String configReport = '';
+  String crankResult = '';
+  bool crankTesting = false;
+  String selfTestReport = '';
+  String didMonitorResult = '';
   v08.ReadinessInfo? readiness;
   final Map<String, String> freezeFrame = {};
   final Map<String, List<uds.ModuleDtc>> moduleDtcs = {};
@@ -191,6 +196,14 @@ class _DashboardState extends State<Dashboard> {
   final Map<String, String> moduleInfo = {};
   final List<String> didScanResults = [];
   String didScanProgress = '';
+  bool recordingLive = false;
+  String canNetwork = 'HS';
+  String adapterKind = 'Adaptador nao identificado';
+  List<uds.FordModuleTarget> get activeModules =>
+      canNetwork == 'MS' ? uds.msCanModules : uds.hsCanModules;
+  final List<String> liveRecording = [];
+  final Map<String, double> sensorMin = {};
+  final Map<String, double> sensorMax = {};
   DateTime? lastTripSample;
   double tripKm = 0;
   double estimatedLiters = 0;
@@ -367,9 +380,126 @@ class _DashboardState extends State<Dashboard> {
         if ((mask & 1) == 0) break;
       }
       readiness = v08.parseReadiness(await obd.command('0101'));
-      await record('Descoberta: ${supported.length} PIDs anunciados; adaptador $adapterInfo; protocolo $protocolInfo');
+      // Identifica o adaptador pela rede que responde: HS-CAN e o ELM327
+      // comum ou a chave em HS; MS-CAN so responde com chave HS/MS em MS.
+      Future<bool> probeNet(uds.FordModuleTarget m) async {
+        await obd.command('AT SH ${m.txId}');
+        await obd.command('AT CRA ${m.rxId}');
+        return uds.udsModuleResponded(await obd.command('1902FF'));
+      }
+      final hsOk = await probeNet(uds.hsCanModules.first);
+      final msOk = hsOk ? false : await probeNet(uds.msCanModules.first);
+      try {
+        await obd.command('AT AR');
+        await obd.command('AT SH 7DF');
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          if (hsOk) {
+            canNetwork = 'HS';
+            didModuleId = 'PCM';
+            adapterKind = 'ELM327 comum ou chave em HS-CAN';
+            status = 'Conectado: rede HS-CAN (motor e cambio)';
+          } else if (msOk) {
+            canNetwork = 'MS';
+            didModuleId = 'BCM';
+            adapterKind = 'Adaptador com chave HS/MS em MS-CAN';
+            status = 'Conectado: rede MS-CAN (painel e carroceria)';
+          } else {
+            adapterKind = 'Adaptador conectado, rede nao identificada';
+          }
+        });
+      }
+      await record('Descoberta: ${supported.length} PIDs anunciados; adaptador $adapterInfo; protocolo $protocolInfo; tipo: $adapterKind');
     } catch (e) { report(e); }
     finally { if (mounted) setState(() => discovering = false); }
+  }
+
+  /// Leitura completa de configuracao (somente leitura): adaptador,
+  /// protocolo, PIDs suportados, prontidao, VIN e identificacao dos
+  /// modulos da rede selecionada. Gera um relatorio copiavel.
+  Future<void> readAllConfig() async {
+    if (!connected || busy || discovering) return;
+    await pausePolling();
+    try {
+      await discover();
+      await readVin();
+      await readModuleInfo();
+      final lines = <String>[
+        'Adaptador: $adapterInfo',
+        'Tipo: $adapterKind',
+        'Protocolo: $protocolInfo',
+        'Rede: ${canNetwork == 'HS' ? 'HS-CAN' : 'MS-CAN'}',
+        'PIDs suportados (${supported.length}): ${supported.join(' ')}',
+        if (readiness != null)
+          'Luz de injecao: ${readiness!.milOn ? 'acesa' : 'apagada'}; DTCs: ${readiness!.dtcCount}; monitores ${readiness!.monitorsReady}/${readiness!.monitorsTotal}',
+        'VIN: $vin',
+        ...moduleInfo.entries.map((e) => '${e.key}: ${e.value}'),
+      ];
+      if (mounted) setState(() {
+        configReport = lines.join('\n');
+        status = 'Leitura completa de configuracao concluida';
+      });
+      await record('Configuracao:\n$configReport');
+    } catch (e) { report(e); }
+    finally { resumePolling(); }
+  }
+
+  /// Teste de partida (somente leitura): mede a menor tensao enquanto
+  /// o motor de arranque gira. Abaixo de 9,6 V indica bateria fraca,
+  /// cabo/terminal com mau contato ou arranque pesado.
+  Future<void> crankTest() async {
+    if (!connected || busy || discovering || crankTesting) return;
+    setState(() { crankTesting = true; crankResult = 'Ligue o motor agora...'; });
+    await pausePolling();
+    double? minVoltage;
+    var started = false;
+    try {
+      for (var i = 0; i < 60; i++) {
+        final v = decodePidValue('42', await obd.command('0142'));
+        final rpm = decodePidValue('0C', await obd.command('010C'));
+        if (v != null && (rpm == null || rpm < 400)) {
+          if (minVoltage == null || v < minVoltage) minVoltage = v;
+        }
+        if (rpm != null && rpm > 400) { started = true; break; }
+      }
+      final result = !started
+          ? 'Motor nao ligou durante o teste. Tente de novo e ligue quando pedir.'
+          : minVoltage == null
+              ? 'Nao foi possivel medir a tensao na partida.'
+              : minVoltage >= 9.6
+                  ? 'Partida boa: menor tensao ${minVoltage.toStringAsFixed(1)} V.'
+                  : minVoltage >= 9.0
+                      ? 'Partida fraca: menor tensao ${minVoltage.toStringAsFixed(1)} V. Bateria ou cabos merecem teste.'
+                      : 'Partida muito fraca: menor tensao ${minVoltage.toStringAsFixed(1)} V. Bateria, terminal ou motor de arranque.';
+      if (mounted) setState(() => crankResult = result);
+      await record('Teste de partida: $result');
+    } catch (e) { report(e); }
+    finally {
+      if (mounted) setState(() => crankTesting = false);
+      resumePolling();
+    }
+  }
+
+  /// Autoteste seguro dos modulos: presenca, falhas e identificacao,
+  /// tudo somente leitura. Nao aciona atuadores.
+  Future<void> moduleSelfTest() async {
+    if (!connected || busy || discovering) return;
+    await readModuleDtcs();
+    await readModuleInfo();
+    final lines = <String>[];
+    for (final module in activeModules) {
+      final ok = modulesResponded.contains(module.id);
+      final faults = moduleDtcs[module.id]?.length ?? 0;
+      lines.add('${module.id} ${module.name}: '
+          '${ok ? 'respondeu' : 'sem resposta'}'
+          '${ok ? ', $faults falha(s)' : ''}');
+    }
+    if (mounted) setState(() {
+      selfTestReport = lines.join('\n');
+      status = 'Autoteste dos modulos concluido';
+    });
+    await record('Autoteste modulos:\n$selfTestReport');
   }
 
   Future<void> readVin() async {
@@ -504,14 +634,19 @@ class _DashboardState extends State<Dashboard> {
       await pausePolling();
       final found = <String, List<uds.ModuleDtc>>{};
       final responded = <String>{};
-      for (final module in uds.hsCanModules) {
+      for (final module in activeModules) {
         if (mounted) {
           setState(() => moduleProgress =
               'Consultando ${module.id} (${module.name})...');
         }
         await obd.command('AT SH ${module.txId}');
         await obd.command('AT CRA ${module.rxId}');
-        final raw = await obd.command('1902FF');
+        await obd.command('1003');
+        var raw = await obd.command('1902FF');
+        if (!uds.udsModuleResponded(raw)) {
+          // Alguns modulos (ABS, direcao, airbag) acordam na segunda chamada.
+          raw = await obd.command('1902FF');
+        }
         if (uds.udsModuleResponded(raw)) {
           responded.add(module.id);
           found[module.id] = uds.parseUdsDtcResponse(raw, module.id);
@@ -550,7 +685,8 @@ class _DashboardState extends State<Dashboard> {
       setState(() => didResult = 'Informe um DID de 4 digitos hexadecimais, ex.: F190.');
       return;
     }
-    final module = uds.hsCanModules.firstWhere((m) => m.id == didModuleId);
+    final module = [...uds.hsCanModules, ...uds.msCanModules]
+        .firstWhere((m) => m.id == didModuleId);
     setState(() => busy = true);
     try {
       await pausePolling();
@@ -579,6 +715,48 @@ class _DashboardState extends State<Dashboard> {
     }
   }
 
+  /// Detecta em qual rede o adaptador esta: sonda o PCM (HS-CAN) e o
+  /// BCM (MS-CAN) e seleciona a rede que responder. Com adaptador comum,
+  /// so a HS responde; com chave HS/MS, responde a posicao da chave.
+  Future<void> detectCanNetwork() async {
+    if (!connected || busy || discovering) return;
+    setState(() => busy = true);
+    try {
+      await pausePolling();
+      Future<bool> probe(uds.FordModuleTarget m) async {
+        await obd.command('AT SH ${m.txId}');
+        await obd.command('AT CRA ${m.rxId}');
+        final raw = await obd.command('1902FF');
+        await record('Sonda rede ${m.id} | bruto: ${raw.trim()}');
+        return uds.udsModuleResponded(raw);
+      }
+      final hs = await probe(uds.hsCanModules.first);
+      final ms = hs ? false : await probe(uds.msCanModules.first);
+      if (!mounted) return;
+      setState(() {
+        if (hs) {
+          canNetwork = 'HS';
+          didModuleId = 'PCM';
+          status = 'Rede HS-CAN detectada (motor e cambio)';
+        } else if (ms) {
+          canNetwork = 'MS';
+          didModuleId = 'BCM';
+          status = 'Rede MS-CAN detectada (painel e carroceria)';
+        } else {
+          status = 'Nenhuma rede respondeu. Confira ignicao e adaptador.';
+        }
+      });
+    } catch (e) { report(e); }
+    finally {
+      try {
+        await obd.command('AT AR');
+        await obd.command('AT SH 7DF');
+      } catch (_) {}
+      if (mounted) setState(() => busy = false);
+      resumePolling();
+    }
+  }
+
   /// Identificacao dos modulos (somente leitura): estrategia, calibracao
   /// e numero de serie via DIDs padrao F188, F10A e F18C.
   Future<void> readModuleInfo() async {
@@ -587,7 +765,7 @@ class _DashboardState extends State<Dashboard> {
     try {
       await pausePolling();
       const dids = {'F188': 'Estrategia', 'F10A': 'Calibracao', 'F18C': 'Serie'};
-      for (final module in uds.hsCanModules) {
+      for (final module in activeModules) {
         await obd.command('AT SH ${module.txId}');
         await obd.command('AT CRA ${module.rxId}');
         await obd.command('1003');
@@ -662,8 +840,7 @@ class _DashboardState extends State<Dashboard> {
       );
       if (approved != true) return;
       final results = <String>[];
-      for (final module in uds.hsCanModules
-          .where((m) => m.id == 'PCM' || m.id == 'TCM')) {
+      for (final module in activeModules) {
         await obd.command('AT SH ${module.txId}');
         await obd.command('AT CRA ${module.rxId}');
         final session = await obd.command('1003');
@@ -701,7 +878,8 @@ class _DashboardState extends State<Dashboard> {
   /// (correlacionar o byte que muda com a marcha, andando).
   Future<void> scanDids() async {
     if (!connected || busy || discovering) return;
-    final module = uds.hsCanModules.firstWhere((m) => m.id == didModuleId);
+    final module = [...uds.hsCanModules, ...uds.msCanModules]
+        .firstWhere((m) => m.id == didModuleId);
     const candidates = [
       '0200', '0201', '0202', '0300', '0400', '0500', '0600', '0700',
       '0800', '0900', '0A00', '0B00', '0C00', '0D00', '0E00', '0F00',
@@ -745,6 +923,70 @@ class _DashboardState extends State<Dashboard> {
         await obd.command('AT SH 7DF');
       } catch (_) {}
       if (mounted) setState(() { busy = false; didScanProgress = ''; });
+      resumePolling();
+    }
+  }
+
+  /// Monitora um DID ao vivo (somente leitura): le varias vezes e
+  /// destaca quais bytes mudam. O byte que acompanhar a marcha ou a
+  /// temperatura durante a rodagem e o dado procurado.
+  Future<void> monitorDid() async {
+    if (!connected || busy || discovering) return;
+    final did = didController.text.trim().toUpperCase();
+    if (!RegExp(r'^[0-9A-F]{4}$').hasMatch(did)) {
+      setState(() => didMonitorResult =
+          'Informe um DID de 4 digitos hexadecimais para monitorar.');
+      return;
+    }
+    final module = [...uds.hsCanModules, ...uds.msCanModules]
+        .firstWhere((m) => m.id == didModuleId);
+    setState(() { busy = true; didMonitorResult = 'Monitorando $did...'; });
+    try {
+      await pausePolling();
+      await obd.command('AT SH ${module.txId}');
+      await obd.command('AT CRA ${module.rxId}');
+      await obd.command('1003');
+      final samples = <List<int>>[];
+      for (var i = 0; i < 30; i++) {
+        final raw = await obd.command('22$did');
+        final bytes = v08.elmPayloadBytes(raw);
+        await record('Monitor ${module.id} $did | bruto: ${raw.trim()}');
+        if (bytes.length >= 3 && bytes[0] == 0x62) samples.add(bytes);
+        if (mounted) {
+          setState(() => didMonitorResult =
+              'Monitorando ${module.id} $did: ${samples.length} leituras...');
+        }
+      }
+      if (samples.isEmpty) {
+        if (mounted) {
+          setState(() => didMonitorResult =
+              '${module.id} DID $did nao respondeu no monitoramento.');
+        }
+        return;
+      }
+      final length = samples.map((b) => b.length).reduce((a, b) => a > b ? a : b);
+      final changing = <int>[];
+      for (var i = 3; i < length; i++) {
+        final valuesAt = samples
+            .where((b) => b.length > i).map((b) => b[i]).toSet();
+        if (valuesAt.length > 1) changing.add(i);
+      }
+      String hexOf(List<int> bytes) => bytes
+          .map((b) => b.toRadixString(16).toUpperCase().padLeft(2, '0'))
+          .join(' ');
+      final report = 'Monitor ${module.id} $did: ${samples.length} leituras\n'
+          'Primeira: ${hexOf(samples.first)}\n'
+          'Ultima: ${hexOf(samples.last)}\n'
+          '${changing.isEmpty ? 'Nenhum byte mudou.' : 'Bytes que mudaram (posicao): ${changing.join(', ')}'}';
+      if (mounted) setState(() => didMonitorResult = report);
+      await record(report);
+    } catch (e) { report(e); }
+    finally {
+      try {
+        await obd.command('AT AR');
+        await obd.command('AT SH 7DF');
+      } catch (_) {}
+      if (mounted) setState(() => busy = false);
       resumePolling();
     }
   }
@@ -949,6 +1191,15 @@ class _DashboardState extends State<Dashboard> {
 
   /// Copia as ultimas leituras ao vivo em CSV (planilha).
   Future<void> copyLiveCsv() async {
+    if (liveRecording.isNotEmpty) {
+      await Clipboard.setData(ClipboardData(text:
+          'horario,rpm,velocidade_kmh,temperatura_c,tensao_v,admissao_c,carga_pct\n'
+          '${liveRecording.join('\n')}'));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gravacao copiada em CSV (${liveRecording.length} amostras).')));
+      return;
+    }
     final lists = [rpmSamples, speedSamples, temperatureSamples, voltageSamples];
     final rows = lists.map((l) => l.length).reduce(math.max);
     if (rows == 0) return;
@@ -1019,6 +1270,18 @@ class _DashboardState extends State<Dashboard> {
       if (voltNow != null) {
         voltageSamples.add(voltNow);
         if (voltageSamples.length > 60) voltageSamples.removeAt(0);
+      }
+      values.forEach((pid, value) {
+        if (value == null) return;
+        sensorMin[pid] = math.min(sensorMin[pid] ?? value, value);
+        sensorMax[pid] = math.max(sensorMax[pid] ?? value, value);
+      });
+      if (recordingLive) {
+        liveRecording.add('${now.toIso8601String()},'
+            '${values['0C'] ?? ''},${values['0D'] ?? ''},'
+            '${values['05'] ?? ''},${values['42'] ?? ''},'
+            '${values['0F'] ?? ''},${values['04'] ?? ''}');
+        if (liveRecording.length > 2000) liveRecording.removeAt(0);
       }
       fuelPercent = supported.contains('2F')
           ? v08.fuelLevelPercent(await obd.command('012F')) : null;
@@ -1198,7 +1461,10 @@ class _DashboardState extends State<Dashboard> {
         Icon(connected ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
           color: connected ? const Color(0xFF3AE3A4) : Colors.amber),
         const SizedBox(width: 10),
-        Expanded(child: Text(status, maxLines: 4, overflow: TextOverflow.ellipsis)),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(status, maxLines: 4, overflow: TextOverflow.ellipsis),
+          Text(adapterKind, style: const TextStyle(fontSize: 12, color: Colors.white60)),
+        ])),
       ]),
       if (connectingBluetooth) ...[
         const SizedBox(height: 12),
@@ -1256,6 +1522,9 @@ class _DashboardState extends State<Dashboard> {
           style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
         const SizedBox(height: 4),
         Text(pids[pid]!, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        if (sensorMin.containsKey(pid))
+          Text('min ${formatPid(pid, sensorMin[pid])} • max ${formatPid(pid, sensorMax[pid])}',
+            style: const TextStyle(color: Colors.white38, fontSize: 11)),
       ]));
   }
 
@@ -1471,6 +1740,45 @@ class _DashboardState extends State<Dashboard> {
         const Text('Nenhum problema detectado nos dados atuais.')
       else
         for (final issue in report.issues) Text('• $issue'),
+      const Divider(),
+      Row(children: [
+        const Icon(Icons.electrical_services, size: 18),
+        const SizedBox(width: 6),
+        Expanded(child: Text(inc.electricalStatus(
+            voltage: values['42'], rpm: values['0C']))),
+      ]),
+      const SizedBox(height: 6),
+      Row(children: [
+        const Icon(Icons.settings, size: 18),
+        const SizedBox(width: 6),
+        Expanded(child: Text(inc.mechanicalStatus(
+            coolant: values['05'], intake: values['0F'],
+            load: values['04']))),
+      ]),
+      if (sensorMin.containsKey('42'))
+        Text('Tensao na sessao: min ${sensorMin['42']!.toStringAsFixed(1)} V, '
+            'max ${sensorMax['42']!.toStringAsFixed(1)} V',
+            style: const TextStyle(color: Colors.white54, fontSize: 12)),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: connected && !crankTesting ? crankTest : null,
+        icon: const Icon(Icons.battery_charging_full),
+        label: Text(crankTesting ? 'Medindo... ligue o motor' : 'Teste de partida (bateria)')),
+      if (crankResult.isNotEmpty) Text(crankResult),
+      const SizedBox(height: 6),
+      Row(children: [
+        const Icon(Icons.air, size: 18),
+        const SizedBox(width: 6),
+        Expanded(child: Text(inc.coolingFanStatus(
+            coolant: values['05'], coolantMax: sensorMax['05']))),
+      ]),
+      const SizedBox(height: 6),
+      Row(children: [
+        const Icon(Icons.battery_alert_outlined, size: 18),
+        const SizedBox(width: 6),
+        Expanded(child: Text(inc.parasiticStatus(
+            voltageStart: sensorMax['42'], voltageNow: values['42']))),
+      ]),
       if (odometerKm > 0) ...[
         const Divider(),
         Text(oil.due
@@ -1883,6 +2191,25 @@ class _DashboardState extends State<Dashboard> {
         'PCM, TCM, ABS, direção e airbag ficam na rede HS-CAN.',
         style: TextStyle(color: Colors.white70, fontSize: 12)),
       const SizedBox(height: 12),
+      SegmentedButton<String>(
+        segments: const [
+          ButtonSegment(value: 'HS', label: Text('HS-CAN')),
+          ButtonSegment(value: 'MS', label: Text('MS-CAN (chave)')),
+        ],
+        selected: {canNetwork},
+        showSelectedIcon: false,
+        onSelectionChanged: (selection) => setState(() {
+          canNetwork = selection.first;
+          didModuleId = activeModules.first.id;
+        }),
+      ),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: connected && !busy && !polling && !discovering
+            ? detectCanNetwork : null,
+        icon: const Icon(Icons.radar_outlined),
+        label: const Text('Detectar rede do adaptador')),
+      const SizedBox(height: 12),
       FilledButton.icon(
         onPressed: connected && !busy && !polling && !discovering
             ? readModuleDtcs : null,
@@ -1893,13 +2220,33 @@ class _DashboardState extends State<Dashboard> {
         onPressed: connected && !busy && !polling && !discovering
             ? clearModuleDtcs : null,
         icon: const Icon(Icons.delete_outline),
-        label: const Text('Apagar falhas dos módulos (PCM e TCM)')),
+        label: const Text('Apagar falhas dos modulos da rede selecionada')),
       const SizedBox(height: 8),
       OutlinedButton.icon(
         onPressed: connected && !busy && !polling && !discovering
             ? readModuleInfo : null,
         icon: const Icon(Icons.badge_outlined),
-        label: const Text('Identificacao dos modulos HS-CAN')),
+        label: const Text('Identificacao dos modulos da rede selecionada')),
+      const SizedBox(height: 8),
+      FilledButton.icon(
+        onPressed: connected && !busy && !discovering ? readAllConfig : null,
+        icon: const Icon(Icons.fact_check_outlined),
+        label: const Text('Ler configuracao completa')),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: connected && !busy && !discovering ? moduleSelfTest : null,
+        icon: const Icon(Icons.health_and_safety_outlined),
+        label: const Text('Autoteste dos modulos (somente leitura)')),
+      if (selfTestReport.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        SelectableText(selfTestReport,
+          style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
+      ],
+      if (configReport.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        SelectableText(configReport,
+          style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
+      ],
       for (final entry in moduleInfo.entries) ...[
         const SizedBox(height: 4),
         SelectableText('${entry.key}: ${entry.value}',
@@ -1911,7 +2258,7 @@ class _DashboardState extends State<Dashboard> {
         const SizedBox(height: 8),
         Text(moduleProgress),
       ],
-      for (final module in uds.hsCanModules)
+      for (final module in activeModules)
         if (modulesResponded.contains(module.id) ||
             moduleDtcs.containsKey(module.id)) ...[
           const Divider(),
@@ -1931,6 +2278,46 @@ class _DashboardState extends State<Dashboard> {
                 subtitle: Text(dtc.description),
               ),
         ],
+    ])),
+    sectionTitle('Configuracao do carro', Icons.tune_outlined),
+    panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.amber.withValues(alpha: 0.15),
+          border: Border.all(color: Colors.amber),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: const Text(
+          'ATENCAO: ativar funcoes escondidas escreve na configuracao '
+          'central do carro (BCM, rede MS-CAN). Antes de qualquer escrita: '
+          'backup da configuracao atual, bateria boa e adaptador com chave '
+          'HS/MS em MS-CAN. Valor errado pode deixar modulo inconsistente.',
+        ),
+      ),
+      const SizedBox(height: 12),
+      const Text('Funcoes conhecidas do Fiesta (configuracao central):',
+        style: TextStyle(fontWeight: FontWeight.bold)),
+      const ListTile(contentPadding: EdgeInsets.zero,
+        leading: Icon(Icons.lock_outline),
+        title: Text('Travamento automatico ao andar'),
+        subtitle: Text('Automatic locking by speed')),
+      const ListTile(contentPadding: EdgeInsets.zero,
+        leading: Icon(Icons.window_outlined),
+        title: Text('Vidros pelo controle (global open/close)'),
+        subtitle: Text('Depende do modulo dos vidros do carro')),
+      const ListTile(contentPadding: EdgeInsets.zero,
+        leading: Icon(Icons.notifications_none_outlined),
+        title: Text('Buzina ao travar'),
+        subtitle: Text('Horn chirp on locking')),
+      const ListTile(contentPadding: EdgeInsets.zero,
+        leading: Icon(Icons.shield_outlined),
+        title: Text('Alarme'),
+        subtitle: Text('Depende do hardware instalado')),
+      OutlinedButton.icon(
+        onPressed: null,
+        icon: const Icon(Icons.lock_outline),
+        label: const Text('Ativar travamento automatico (aguardando adaptador MS-CAN)')),
     ])),
     sectionTitle('Funcoes de servico', Icons.build_outlined),
     panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1965,7 +2352,7 @@ class _DashboardState extends State<Dashboard> {
         onPressed: connected && !busy && !polling && !discovering
             ? clearModuleDtcs : null,
         icon: const Icon(Icons.delete_outline),
-        label: const Text('Apagar falhas dos modulos (PCM e TCM)')),
+        label: const Text('Apagar falhas dos modulos da rede selecionada')),
       const SizedBox(height: 8),
       OutlinedButton.icon(
         onPressed: null,
@@ -1993,7 +2380,7 @@ class _DashboardState extends State<Dashboard> {
         DropdownButton<String>(
           value: didModuleId,
           items: [
-            for (final m in uds.hsCanModules)
+            for (final m in activeModules)
               DropdownMenuItem(value: m.id, child: Text(m.id)),
           ],
           onChanged: (value) =>
@@ -2040,6 +2427,17 @@ class _DashboardState extends State<Dashboard> {
         const SizedBox(height: 4),
         Text(didScanProgress),
       ],
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: connected && !busy && !polling && !discovering
+            ? monitorDid : null,
+        icon: const Icon(Icons.monitor_heart_outlined),
+        label: const Text('Monitorar DID ao vivo (30 leituras)')),
+      if (didMonitorResult.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        SelectableText(didMonitorResult,
+          style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
+      ],
       for (final result in didScanResults) ...[
         const SizedBox(height: 4),
         SelectableText(result,
@@ -2083,6 +2481,16 @@ class _DashboardState extends State<Dashboard> {
         onPressed: history.isEmpty ? null : copyHistory,
         icon: const Icon(Icons.copy_all),
         label: const Text('Copiar histórico para exportar')),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: () => setState(() {
+          recordingLive = !recordingLive;
+          if (recordingLive) liveRecording.clear();
+        }),
+        icon: Icon(recordingLive ? Icons.stop_circle_outlined : Icons.fiber_manual_record),
+        label: Text(recordingLive
+            ? 'Parar gravacao (${liveRecording.length} amostras)'
+            : 'Gravar dados ao vivo')),
       const SizedBox(height: 8),
       OutlinedButton.icon(
         onPressed: copyLiveCsv,
