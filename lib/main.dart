@@ -991,6 +991,57 @@ class _DashboardState extends State<Dashboard> {
     }
   }
 
+  /// Varredura fina: testa os 256 DIDs de uma faixa (ex.: 02xx) no
+  /// modulo escolhido, somente leitura. Usada depois da varredura
+  /// grossa para achar dados ao vivo dentro da faixa que respondeu.
+  Future<void> scanDidRange() async {
+    if (!connected || busy || discovering) return;
+    final prefix = didController.text.trim().toUpperCase();
+    if (!RegExp(r'^[0-9A-F]{2}').hasMatch(prefix)) {
+      setState(() => didScanProgress =
+          'Digite os 2 primeiros digitos da faixa no campo DID, ex.: 02');
+      return;
+    }
+    final base = prefix.substring(0, 2);
+    final module = [...uds.hsCanModules, ...uds.msCanModules]
+        .firstWhere((m) => m.id == didModuleId);
+    setState(() { busy = true; didScanResults.clear(); });
+    try {
+      await pausePolling();
+      await obd.command('AT SH ${module.txId}');
+      await obd.command('AT CRA ${module.rxId}');
+      await obd.command('1003');
+      for (var i = 0; i < 256; i++) {
+        final did = '$base${i.toRadixString(16).toUpperCase().padLeft(2, '0')}';
+        if (mounted && i % 8 == 0) {
+          setState(() => didScanProgress =
+              'Varredura fina $did (${i + 1}/256)...');
+        }
+        final raw = await obd.command('22$did');
+        final bytes = v08.elmPayloadBytes(raw);
+        if (bytes.length >= 3 && bytes[0] == 0x62) {
+          await record('Varredura fina ${module.id} $did | bruto: ${raw.trim()}');
+          final hex = bytes
+              .map((b) => b.toRadixString(16).toUpperCase().padLeft(2, '0'))
+              .join(' ');
+          if (mounted) setState(() => didScanResults.add('$did: $hex'));
+        }
+      }
+      if (mounted) {
+        setState(() => status =
+            'Varredura fina ${module.id} ${base}xx: ${didScanResults.length} DIDs responderam');
+      }
+    } catch (e) { report(e); }
+    finally {
+      try {
+        await obd.command('AT AR');
+        await obd.command('AT SH 7DF');
+      } catch (_) {}
+      if (mounted) setState(() { busy = false; didScanProgress = ''; });
+      resumePolling();
+    }
+  }
+
   Future<void> savePanelCustomization() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('show_gauges', showGauges);
@@ -2427,6 +2478,12 @@ class _DashboardState extends State<Dashboard> {
         const SizedBox(height: 4),
         Text(didScanProgress),
       ],
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: connected && !busy && !polling && !discovering
+            ? scanDidRange : null,
+        icon: const Icon(Icons.zoom_in_outlined),
+        label: const Text('Varredura fina da faixa do DID (256 codigos)')),
       const SizedBox(height: 8),
       OutlinedButton.icon(
         onPressed: connected && !busy && !polling && !discovering
