@@ -40,17 +40,23 @@ class ModuleDtc {
   const ModuleDtc(this.moduleId, this.code, this.failureType,
       this.statusByte, this.description);
 
-  /// Bit 0 do byte de status UDS: falha presente no momento do teste.
-  bool get activeNow => (statusByte & 0x01) != 0;
+  /// Bit 0 (testFailed): o ultimo teste relevante detectou falha.
+  /// Nao significa, isoladamente, que a falha esteja ativa neste instante.
+  bool get testFailed => (statusByte & 0x01) != 0;
 
-  /// Bit 3: falha confirmada.
+  /// Bit 1 (testFailedThisOperationCycle): falha detectada neste ciclo.
+  bool get failedThisCycle => (statusByte & 0x02) != 0;
+
+  /// Bit 3 (confirmedDTC): DTC confirmado pelo modulo.
   bool get confirmed => (statusByte & 0x08) != 0;
 
   String get statusLabel {
-    if (activeNow && confirmed) return 'Ativa e confirmada';
-    if (activeNow) return 'Ativa';
+    if (failedThisCycle && confirmed) return 'Falha neste ciclo e confirmada';
+    if (failedThisCycle) return 'Falha neste ciclo';
+    if (testFailed && confirmed) return 'Falha detectada e confirmada';
+    if (testFailed) return 'Falha detectada no ultimo teste';
     if (confirmed) return 'Confirmada (historico)';
-    return 'Historico';
+    return 'Historico / sem bits de falha ativos';
   }
 }
 
@@ -66,9 +72,14 @@ List<ModuleDtc> parseUdsDtcResponse(String raw, String moduleId) {
     }
   }
   if (start < 0 || start + 2 >= bytes.length) return [];
+  // 59 02 inclui uma mascara de disponibilidade e registros UDS de
+  // exatamente 4 bytes: DTC(3 bytes, incluindo failure type) + status(1).
+  // Rejeitar caudas parciais evita transformar bytes truncados em DTCs.
+  final recordsStart = start + 3;
+  final recordsLength = bytes.length - recordsStart;
+  if (recordsLength < 0 || recordsLength % 4 != 0) return [];
   final result = <ModuleDtc>[];
-  // Apos 59 02 vem a mascara de disponibilidade de status (1 byte).
-  for (var i = start + 3; i + 2 < bytes.length; i += 4) {
+  for (var i = recordsStart; i + 3 < bytes.length; i += 4) {
     final word = bytes[i] * 256 + bytes[i + 1];
     if (word == 0) continue;
     final prefix = 'PCBU'[(word >> 14) & 3];
@@ -76,11 +87,8 @@ List<ModuleDtc> parseUdsDtcResponse(String raw, String moduleId) {
     final suffix =
         (word & 0x0FFF).toRadixString(16).toUpperCase().padLeft(3, '0');
     final code = '$prefix$digit$suffix';
-    // Registro completo: codigo(2) + subtipo(1) + status(1). Alguns
-    // modulos Ford respondem so codigo(2) + status(1) no ultimo registro.
-    final hasSubtype = i + 3 < bytes.length;
-    result.add(ModuleDtc(moduleId, code, hasSubtype ? bytes[i + 2] : 0,
-        hasSubtype ? bytes[i + 3] : bytes[i + 2], descriptionForDtc(code)));
+    result.add(ModuleDtc(moduleId, code, bytes[i + 2], bytes[i + 3],
+        descriptionForDtc(code)));
   }
   return result;
 }
