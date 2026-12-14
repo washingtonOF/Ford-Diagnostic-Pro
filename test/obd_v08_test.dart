@@ -55,6 +55,14 @@ void main() {
     expect(decodeVin('NO DATA'), isNull);
     expect(decodeVin('49 02 01 00 00'), isNull);
   });
+  test('ISO-TP indexado truncado ou com lacuna e rejeitado', () {
+    expect(elmPayloadBytes('014\r\n0: 49 02 01 39 42 46\r\n1: 5A 44'), isEmpty);
+    expect(elmPayloadBytes('014\r\n0: 49 02 01 39 42 46\r\n2: 31 32 33'), isEmpty);
+  });
+  test('ISO-TP indexado completo preserva o comprimento declarado', () {
+    const raw = '004\r\n0: 41 0C 1A F8\r\n>';
+    expect(elmPayloadBytes(raw), [0x41, 0x0C, 0x1A, 0xF8]);
+  });
   test('Prontidao: MIL acesa, 2 DTCs, monitores', () {
     // A=0x82 (MIL + 2 DTCs), C=0xFF suportados, D=0x01 (1 incompleto).
     final info = parseReadiness('41 01 82 07 FF 01')!;
