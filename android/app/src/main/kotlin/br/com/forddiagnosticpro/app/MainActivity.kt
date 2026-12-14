@@ -80,28 +80,35 @@ class MainActivity : FlutterActivity() {
                     "paired" -> adapter()?.bondedDevices?.map { mapOf("name" to (it.name ?: "Bluetooth"), "address" to it.address) } ?: emptyList<Map<String, String>>()
                     "connect" -> {
                         val address = args?.get("address") as? String ?: error("Endereço ausente")
-                        socket?.close()
+                        val previous = socket
+                        socket = null
+                        try { previous?.close() } catch (_: Exception) {}
+                        runOnUiThread { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
                         val device = adapter()?.getRemoteDevice(address) ?: error("Bluetooth indisponível")
                         // Sem varredura: conexao com dispositivo ja pareado.
                         // connect() nao tem timeout proprio: roda em thread separada
                         // e fecha o socket se passar de 10s, desbloqueando a chamada.
                         val candidate = device.createRfcommSocketToServiceRecord(uuid)
-                        var failure: IOException? = null
-                        val connector = Thread {
-                            try { candidate.connect() } catch (e: IOException) { failure = e }
-                        }
-                        connector.start()
-                        connector.join(10_000)
-                        if (connector.isAlive) {
+                        var failure: Exception? = null
+                        try {
+                            val connector = Thread {
+                                try { candidate.connect() } catch (e: Exception) { failure = e }
+                            }
+                            connector.start()
+                            connector.join(10_000)
+                            if (connector.isAlive) {
+                                try { candidate.close() } catch (_: Exception) {}
+                                connector.join(2_000)
+                                throw IOException("Tempo esgotado ao conectar ao ELM327 pareado")
+                            }
+                            if (failure != null) {
+                                throw IOException("Falha ao conectar ao ELM327 pareado: ${failure!!.message}")
+                            }
+                            socket = candidate
+                        } catch (e: Exception) {
                             try { candidate.close() } catch (_: Exception) {}
-                            connector.join(2_000)
-                            throw IOException("Tempo esgotado ao conectar ao ELM327 pareado")
+                            throw e
                         }
-                        if (failure != null) {
-                            try { candidate.close() } catch (_: Exception) {}
-                            throw IOException("Falha ao conectar ao ELM327 pareado: ${failure!!.message}")
-                        }
-                        socket = candidate
                         runOnUiThread { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
                         null
                     }
@@ -161,7 +168,16 @@ class MainActivity : FlutterActivity() {
         }
     }
     override fun onDestroy() {
-        try { socket?.close() } catch (_: Exception) {}
+        permissionRequestInFlight = false
+        val queued = pendingPermissionCalls.toList()
+        pendingPermissionCalls.clear()
+        queued.forEach {
+            it.result.error("ACTIVITY_DESTROYED", "Atividade encerrada antes da conclusão da permissão Bluetooth", null)
+        }
+        val activeSocket = socket
+        socket = null
+        try { activeSocket?.close() } catch (_: Exception) {}
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         executor.shutdownNow()
         super.onDestroy()
     }
