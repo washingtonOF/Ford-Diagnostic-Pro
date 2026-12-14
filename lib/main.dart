@@ -894,14 +894,164 @@ class _DashboardState extends State<Dashboard> {
     }
   }
 
-  /// Limpeza UDS desativada temporariamente.
-  /// A implementacao anterior percorria todos os modulos da rede ativa
-  /// (incluindo ABS/RCM ou BCM/IPC), apesar do texto mencionar PCM/TCM.
-  /// Nao reativar ate validar escopo por modulo e protocolo no veiculo.
+  /// Limpeza UDS abrangente na rede fisicamente selecionada.
+  /// So envia 14FFFFFF a ECUs que responderem positivamente a 19 02.
+  /// O comando so e considerado aceito com a resposta positiva 54.
   Future<void> clearModuleDtcs() async {
-    if (!mounted) return;
-    setState(() => status =
-        'Limpeza UDS temporariamente desativada para revisao de seguranca.');
+    if (!connected || busy || discovering || !mounted) return;
+    final networkName = canNetwork == 'MS' ? 'MS-CAN' : 'HS-CAN';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Limpeza completa dos módulos'),
+        content: Text(
+          'A rotina tentara apagar todos os grupos de DTC (14 FFFFFF) '
+          'em cada modulo que responder ao diagnostico UDS na rede ' + networkName + '.\n\n'
+          'Isso pode apagar codigos e informacoes uteis para diagnostico. '
+          'Falhas causadas por defeito ativo podem voltar imediatamente. '
+          'A chave HS/MS do adaptador precisa estar na posicao ' + networkName + '.\n\n'
+          'Deseja continuar?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Forçar limpeza'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      busy = true;
+      readingModules = true;
+      moduleProgress = 'Preparando limpeza completa em ' + networkName + '...';
+    });
+    final accepted = <String>[];
+    final rejected = <String>[];
+    final skipped = <String>[];
+    final verification = <String, List<uds.ModuleDtc>>{};
+    final responded = <String>{};
+    try {
+      await pausePolling();
+      for (final module in activeModules) {
+        if (!mounted) break;
+        setState(() => moduleProgress =
+            'Verificando ' + module.id + ' antes da limpeza...');
+        var configured = false;
+        try {
+          await obd.configureCanTarget(module.txId, module.rxId);
+          configured = true;
+          await obd.enterExtendedSession();
+          final before = await obd.command('1902FF');
+          final beforeBytes = v08.elmPayloadBytes(before);
+          await record('Limpeza ' + module.id + ' - DTCs antes | ' + before.trim());
+
+          if (beforeBytes.length < 2 ||
+              beforeBytes[0] != 0x59 ||
+              beforeBytes[1] != 0x02) {
+            skipped.add(module.id);
+            await record('Limpeza ' + module.id + ': ignorado; sem resposta positiva 59 02.');
+            continue;
+          }
+          responded.add(module.id);
+          setState(() => moduleProgress =
+              'Enviando limpeza completa para ' + module.id + '...');
+          final clearRaw = await obd.command('14FFFFFF');
+          final clearBytes = v08.elmPayloadBytes(clearRaw);
+          await record('Limpeza ' + module.id + ' - resposta 14 FFFFFF | ' + clearRaw.trim());
+          if (clearBytes.isEmpty || clearBytes[0] != 0x54) {
+            rejected.add(module.id + ' (' + (clearRaw.trim().isEmpty ? 'sem resposta' : clearRaw.trim()) + ')');
+            continue;
+          }
+          accepted.add(module.id);
+
+          final after = await obd.command('1902FF');
+          await record('Limpeza ' + module.id + ' - verificacao | ' + after.trim());
+          final afterBytes = v08.elmPayloadBytes(after);
+          if (afterBytes.length >= 2 &&
+              afterBytes[0] == 0x59 &&
+              afterBytes[1] == 0x02) {
+            verification[module.id] =
+                uds.parseUdsDtcResponse(after, module.id);
+          }
+        } catch (e) {
+          rejected.add(module.id + ' (erro: ' + e.toString() + ')');
+          await record('Limpeza ' + module.id + ': falha: ' + e.toString());
+        } finally {
+          if (configured) {
+            try {
+              await obd.restoreDefaultSession();
+            } catch (e) {
+              await record('Limpeza ' + module.id + ': falha ao restaurar sessao padrao: ' + e.toString());
+            }
+          }
+          try {
+            await obd.restoreCanAddressing();
+          } catch (e) {
+            await record('Limpeza ' + module.id + ': falha ao restaurar enderecamento: ' + e.toString());
+          }
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        for (final id in responded) {
+          modulesResponded.add(id);
+        }
+        for (final entry in verification.entries) {
+          moduleDtcs[entry.key] = entry.value;
+        }
+        moduleProgress = '';
+        status = 'Limpeza ' + networkName + ': ' + accepted.length.toString() +
+            ' modulo(s) confirmaram o comando; ' + rejected.length.toString() +
+            ' recusaram/falharam; ' + skipped.length.toString() +
+            ' sem suporte/resposta UDS.';
+      });
+      final reportText = [
+        'Limpeza completa na rede ' + networkName,
+        'Comando 14 FFFFFF confirmado: ' + (accepted.isEmpty ? 'nenhum' : accepted.join(', ')),
+        'Recusaram ou falharam: ' + (rejected.isEmpty ? 'nenhum' : rejected.join('; ')),
+        'Ignorados (sem resposta positiva 59 02): ' + (skipped.isEmpty ? 'nenhum' : skipped.join(', ')),
+        'DTCs que permaneceram na verificacao:',
+        for (final entry in verification.entries)
+          entry.key + ': ' + (entry.value.isEmpty ? 'nenhum DTC listado' : entry.value.map((d) => d.code).join(', ')),
+        'Modulos sem verificacao pos-limpeza: ' + accepted.where((id) => !verification.containsKey(id)).join(', '),
+      ].join('\n');
+      await record(reportText);
+      if (mounted) {
+        showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Resultado da limpeza'),
+            content: SingleChildScrollView(child: Text(reportText)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Fechar'),
+              ),
+            ],
+          ),
+        );
+      }
+    } catch (e) {
+      report(e);
+    } finally {
+      try { await obd.restoreDefaultSession(); } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
+      if (mounted) {
+        setState(() {
+          busy = false;
+          readingModules = false;
+          moduleProgress = '';
+        });
+      }
+      resumePolling();
+    }
   }
 
   /// Varredura somente leitura de DIDs candidatos no modulo escolhido,
