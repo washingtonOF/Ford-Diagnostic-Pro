@@ -943,6 +943,7 @@ class _DashboardState extends State<Dashboard> {
     final skipped = <String>[];
     final verification = <String, List<uds.ModuleDtc>>{};
     final responded = <String>{};
+    var restorationFailed = false;
     try {
       await pausePolling();
       // Trava de seguranca: so limpa com carro parado e motor desligado,
@@ -960,7 +961,7 @@ class _DashboardState extends State<Dashboard> {
         throw StateError('Limpeza bloqueada: motor desligado nao confirmado pelo RPM.');
       }
       for (final module in activeModules) {
-        if (!mounted) break;
+        if (!mounted || restorationFailed) break;
         setState(() => moduleProgress =
             'Verificando ' + module.id + ' antes da limpeza...');
         var configured = false;
@@ -1013,13 +1014,15 @@ class _DashboardState extends State<Dashboard> {
             try {
               await obd.restoreDefaultSession();
             } catch (e) {
-              await record('Limpeza ' + module.id + ': falha ao restaurar sessao padrao: ' + e.toString());
+              restorationFailed = true;
+              await record('Limpeza ' + module.id + ': falha ao restaurar sessao padrao; sequencia interrompida: ' + e.toString());
             }
           }
           try {
             await obd.restoreCanAddressing();
           } catch (e) {
-            await record('Limpeza ' + module.id + ': falha ao restaurar enderecamento: ' + e.toString());
+            restorationFailed = true;
+            await record('Limpeza ' + module.id + ': falha ao restaurar enderecamento; sequencia interrompida: ' + e.toString());
           }
         }
       }
@@ -1036,7 +1039,8 @@ class _DashboardState extends State<Dashboard> {
         status = 'Limpeza ' + networkName + ': ' + accepted.length.toString() +
             ' modulo(s) confirmaram o comando; ' + rejected.length.toString() +
             ' recusaram/falharam; ' + skipped.length.toString() +
-            ' sem suporte/resposta UDS.';
+            ' sem suporte/resposta UDS.' +
+            (restorationFailed ? ' Sequencia interrompida por falha ao restaurar a comunicacao CAN.' : '');
       });
       final reportText = [
         'Limpeza completa na rede ' + networkName,
@@ -1047,6 +1051,7 @@ class _DashboardState extends State<Dashboard> {
         for (final entry in verification.entries)
           entry.key + ': ' + (entry.value.isEmpty ? 'nenhum DTC listado' : entry.value.map((d) => d.code).join(', ')),
         'Modulos sem verificacao pos-limpeza: ' + accepted.where((id) => !verification.containsKey(id)).join(', '),
+        'Restauracao de comunicacao: ' + (restorationFailed ? 'falhou; sequencia interrompida e nova tentativa no encerramento realizada.' : 'sem falhas detectadas durante a sequencia.'),
       ].join('\n');
       await record(reportText);
       if (mounted) {
