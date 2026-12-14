@@ -77,14 +77,26 @@ void main() {
     expect(dtcs.length, 1);
     expect(dtcs.first.code, 'P2872');
     expect(dtcs.first.moduleId, 'TCM');
-    expect(dtcs.first.activeNow, isTrue);
+    expect(dtcs.first.testFailed, isTrue);
+    expect(dtcs.first.failedThisCycle, isFalse);
     expect(dtcs.first.confirmed, isTrue);
+  });
+  test('UDS status distingue falha no ciclo atual', () {
+    final dtcs = parseUdsDtcResponse('59 02 FF 28 72 00 0B', 'TCM');
+    expect(dtcs.single.testFailed, isTrue);
+    expect(dtcs.single.failedThisCycle, isTrue);
+    expect(dtcs.single.confirmed, isTrue);
+    expect(dtcs.single.statusLabel, 'Falha neste ciclo e confirmada');
   });
   test('UDS sem DTC e sem resposta', () {
     expect(parseUdsDtcResponse('59 02 FF', 'PCM'), isEmpty);
     expect(parseUdsDtcResponse('NO DATA', 'ABS'), isEmpty);
     expect(udsModuleResponded('NO DATA'), isFalse);
     expect(udsModuleResponded('59 02 FF'), isTrue);
+    expect(udsModuleResponded('7F 19 11'), isTrue);
+    expect(udsModuleResponded('7F 22 11'), isFalse);
+    expect(udsModuleResponded('00 59 02 FF'), isFalse);
+    expect(parseUdsDtcResponse('59 02 FF 28 72 00', 'TCM'), isEmpty);
   });
   test('Marcha estimada DPS6', () {
     expect(estimateGear(3000, 116), 6);
