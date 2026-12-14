@@ -657,20 +657,25 @@ class _DashboardState extends State<Dashboard> {
           setState(() => moduleProgress =
               'Consultando ${module.id} (${module.name})...');
         }
-        await obd.command('AT SH ${module.txId}');
-        await obd.command('AT CRA ${module.rxId}');
-        await obd.enterExtendedSession();
-        var raw = await obd.command('1902FF');
-        if (!uds.udsModuleResponded(raw)) {
-          // Alguns modulos (ABS, direcao, airbag) acordam na segunda chamada.
-          raw = await obd.command('1902FF');
+        try {
+          await obd.command('AT SH ${module.txId}');
+          await obd.command('AT CRA ${module.rxId}');
+          await obd.enterExtendedSession();
+          var raw = await obd.command('1902FF');
+          if (!uds.udsModuleResponded(raw)) {
+            // Alguns modulos (ABS, direcao, airbag) acordam na segunda chamada.
+            raw = await obd.command('1902FF');
+          }
+          if (uds.udsModuleResponded(raw)) {
+            responded.add(module.id);
+            found[module.id] = uds.parseUdsDtcResponse(raw, module.id);
+          }
+          await record('Modulo ${module.id} UDS 19 | bruto: ${raw.trim()}');
+        } catch (e) {
+          await record('Modulo ${module.id}: consulta UDS nao concluida: $e');
+        } finally {
+          try { await obd.restoreDefaultSession(); } catch (_) {}
         }
-        if (uds.udsModuleResponded(raw)) {
-          responded.add(module.id);
-          found[module.id] = uds.parseUdsDtcResponse(raw, module.id);
-        }
-        await record('Modulo ${module.id} UDS 19 | bruto: ${raw.trim()}');
-        try { await obd.restoreDefaultSession(); } catch (_) {}
       }
       if (!mounted) return;
       setState(() {
@@ -788,23 +793,28 @@ class _DashboardState extends State<Dashboard> {
       await pausePolling();
       const dids = {'F188': 'Estrategia', 'F10A': 'Calibracao', 'F18C': 'Serie'};
       for (final module in activeModules) {
-        await obd.command('AT SH ${module.txId}');
-        await obd.command('AT CRA ${module.rxId}');
-        await obd.enterExtendedSession();
-        for (final entry in dids.entries) {
-          final raw = await obd.command('22${entry.key}');
-          final bytes = v08.elmPayloadBytes(raw);
-          final text = bytes.length > 3
-              ? String.fromCharCodes(
-                  bytes.sublist(3).where((b) => b >= 32 && b < 127)).trim()
-              : '';
-          await record('Info ${module.id} ${entry.key} | bruto: ${raw.trim()}');
-          if (text.isNotEmpty && mounted) {
-            setState(() =>
-                moduleInfo['${module.id} ${entry.value}'] = text);
+        try {
+          await obd.command('AT SH ${module.txId}');
+          await obd.command('AT CRA ${module.rxId}');
+          await obd.enterExtendedSession();
+          for (final entry in dids.entries) {
+            final raw = await obd.command('22${entry.key}');
+            final bytes = v08.elmPayloadBytes(raw);
+            final text = bytes.length > 3
+                ? String.fromCharCodes(
+                    bytes.sublist(3).where((b) => b >= 32 && b < 127)).trim()
+                : '';
+            await record('Info ${module.id} ${entry.key} | bruto: ${raw.trim()}');
+            if (text.isNotEmpty && mounted) {
+              setState(() =>
+                  moduleInfo['${module.id} ${entry.value}'] = text);
+            }
           }
+        } catch (e) {
+          await record('Info ${module.id}: consulta nao concluida: $e');
+        } finally {
+          try { await obd.restoreDefaultSession(); } catch (_) {}
         }
-        try { await obd.restoreDefaultSession(); } catch (_) {}
       }
       if (mounted) {
         setState(() => status = moduleInfo.isEmpty
