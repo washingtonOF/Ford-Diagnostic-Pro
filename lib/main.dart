@@ -429,7 +429,7 @@ class _DashboardState extends State<Dashboard> {
           await obd.enterExtendedSession();
           return uds.udsModuleResponded(await obd.command('1902FF'));
         } catch (e) {
-          await record('Sonda \${m.id}: $e');
+          await record('Sonda ${m.id}: $e');
           return false;
         } finally {
           try { await obd.restoreDefaultSession(); } catch (_) {}
