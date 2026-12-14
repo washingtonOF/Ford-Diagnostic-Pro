@@ -98,6 +98,10 @@ void main() {
     expect(udsModuleResponded('00 59 02 FF'), isTrue);
     expect(udsModuleResponded('77 7F 19 11'), isTrue);
     expect(udsHasPositiveDtcResponse('77 59 02 FF'), isTrue);
+    expect(udsIsValidDtcResponse('59 02 FF'), isTrue);
+    expect(udsIsValidDtcResponse('59 02 FF 28 72 00 09'), isTrue);
+    expect(udsIsValidDtcResponse('59 02 FF 28 72 00'), isFalse);
+    expect(udsIsValidDtcResponse('77 59 02 FF'), isTrue);
     expect(udsNegativeResponseNrc('7F 19 11'), '11');
     expect(udsNegativeResponseNrc('77 7F 19 31'), '31');
     expect(udsNegativeResponseNrc('59 02 FF'), isNull);
