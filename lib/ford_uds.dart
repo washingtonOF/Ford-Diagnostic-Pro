@@ -102,6 +102,19 @@ bool udsHasPositiveDtcResponse(String raw) {
   return false;
 }
 
+/// Confirma que a resposta positiva 59 02 tem mascara e registros completos.
+/// Uma resposta sem DTC (59 02 + mascara) e valida; cauda truncada nao e.
+bool udsIsValidDtcResponse(String raw) {
+  final bytes = elmPayloadBytes(raw);
+  for (var i = 0; i + 2 < bytes.length; i++) {
+    if (bytes[i] == 0x59 && bytes[i + 1] == 0x02) {
+      final remaining = bytes.length - (i + 3);
+      return remaining >= 0 && remaining % 4 == 0;
+    }
+  }
+  return false;
+}
+
 /// Retorna o NRC de uma resposta negativa ao servico UDS 19, se presente.
 /// O codigo e hexadecimal com dois digitos; null significa sem 7F 19.
 String? udsNegativeResponseNrc(String raw) {
