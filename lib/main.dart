@@ -829,11 +829,11 @@ class _DashboardState extends State<Dashboard> {
       setState(() {
         if (hsModule != null) {
           canNetwork = 'HS';
-          didModuleId = hsModule!;
+          didModuleId = hsModule;
           status = 'Rede HS-CAN detectada (modulo ${hsModule})';
         } else if (msModule != null) {
           canNetwork = 'MS';
-          didModuleId = msModule!;
+          didModuleId = msModule;
           status = 'Rede MS-CAN detectada (modulo ${msModule})';
         } else {
           status = 'Nenhum modulo candidato respondeu. Confira ignicao, chave HS/MS e adaptador.';
