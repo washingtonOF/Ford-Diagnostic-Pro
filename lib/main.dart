@@ -680,7 +680,8 @@ class _DashboardState extends State<Dashboard> {
       });
     } catch (e) { report(e); }
     finally {
-      // Restaura enderecamento funcional generico (7DF) e filtro automatico.
+      // Restaura a sessao da ECU antes de voltar ao enderecamento generico.
+      try { await obd.restoreDefaultSession(); } catch (_) {}
       try {
         await obd.command('AT AR');
         await obd.command('AT SH 7DF');
@@ -972,13 +973,25 @@ class _DashboardState extends State<Dashboard> {
       await obd.command('AT SH ${module.txId}');
       await obd.command('AT CRA ${module.rxId}');
       await obd.enterExtendedSession();
+      var consecutiveNoResponses = 0;
       for (var i = 0; i < 256; i++) {
+        // Mantem a sessao UDS ativa durante uma varredura longa.
+        if (i > 0 && i % 20 == 0) {
+          try { await obd.command('3E00'); } catch (_) {}
+        }
         final did = '$base${i.toRadixString(16).toUpperCase().padLeft(2, '0')}';
         if (mounted && i % 8 == 0) {
           setState(() => didScanProgress =
               'Varredura fina $did (${i + 1}/256)...');
         }
         final raw = await obd.command('22$did');
+        final upperRaw = raw.toUpperCase();
+        if (upperRaw.contains('NO DATA') || upperRaw.contains('STOPPED') ||
+            upperRaw.trim().isEmpty) {
+          consecutiveNoResponses++;
+        } else {
+          consecutiveNoResponses = 0;
+        }
         final bytes = v08.elmPayloadBytes(raw);
         if (bytes.length >= 3 && bytes[0] == 0x62) {
           await record('Varredura fina ${module.id} $did | bruto: ${raw.trim()}');
@@ -987,8 +1000,15 @@ class _DashboardState extends State<Dashboard> {
               .join(' ');
           if (mounted) setState(() => didScanResults.add('$did: $hex'));
         }
+        if (consecutiveNoResponses >= 12) {
+          if (mounted) {
+            setState(() => status =
+                'Varredura interrompida: 12 consultas sem resposta do modulo ${module.id}.');
+          }
+          break;
+        }
       }
-      if (mounted) {
+      if (mounted && consecutiveNoResponses < 12) {
         setState(() => status =
             'Varredura fina ${module.id} ${base}xx: ${didScanResults.length} DIDs responderam');
       }
