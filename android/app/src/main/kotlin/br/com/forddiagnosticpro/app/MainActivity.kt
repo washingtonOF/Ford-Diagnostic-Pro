@@ -93,10 +93,11 @@ class MainActivity : FlutterActivity() {
                     }
                     "command" -> {
                         val command = args?.get("command") as? String ?: error("Comando ausente")
-                        // Lista fechada de comandos: AT basicos, enderecamento CAN
-                        // (AT SH/CRA), OBD generico (01/02/03/04/07/0A/09) e
-                        // UDS somente leitura (19 = ler DTCs do modulo,
-                        // 22 = ler dado por identificador). Sem escrita UDS.
+                        // Allowlist: AT basicos, enderecamento CAN, consultas OBD
+                        // e consultas UDS de leitura (19/22). A unica excecao
+                        // de escrita e 14FFFFFF, usada exclusivamente pelo botao
+                        // de limpeza forcada, apos as validacoes e confirmacao
+                        // realizadas no fluxo Flutter. Nenhuma outra escrita UDS.
                         require(Regex("^(ATZ|ATE0|ATL0|ATS0|ATH0|ATSP0|ATI|ATDP|AT SH [0-9A-F]{3}|AT CRA [0-9A-F]{3}|AT AR|01[0-9A-F]{2}|02[0-9A-F]{4}|03|04|07|0A|0900|0902|1902FF|22[0-9A-F]{4}|14FFFFFF|1001|1003|3E00)$").matches(command)) { "Comando não permitido" }
                         send(command)
                     }
