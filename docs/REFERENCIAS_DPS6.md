@@ -66,3 +66,18 @@ A DPS6 usa embreagem seca e não possui sensor dedicado de temperatura da transm
 O TCM monitora sensores de velocidade dos dois eixos de entrada (I1SS/I2SS) e do eixo de saída (OSS). O documento Ford lista falhas associadas a esses circuitos, como P0715/P0716/P0717 para I1SS, P2765/P2766/P2767 para I2SS e P0720/P0721/P0722 para OSS.
 
 A documentação é referência técnica para a arquitetura DPS6, não prova de que o ELM327 do usuário consiga acessar os mesmos dados do IDS. A confirmação de comunicação, endereços e valores depende de captura bruta no veículo com adaptador compatível.
+
+## DTCs DPS6 revisados com referência de fábrica
+
+A tabela de DTC do manual de serviço Ford para a DPS6/6DCT250 identifica os códigos de marcha presa individualmente:
+- `P072B`: ré; `P072C`: 1ª; `P072D`: 2ª; `P072E`: 3ª; `P072F`: 4ª; `P073A`: 5ª; `P073B`: 6ª. A mesma documentação relaciona os tambores de mudança 1 e 2 às respectivas marchas ímpares/pares e ré.
+- `P2801`/`P2802`/`P2803` descrevem faixa/desempenho, circuito baixo e circuito alto do sensor de faixa B; `P2805` indica correlação entre os sinais A/B. O resumo OBD Ford descreve também o sensor A nos códigos `P0706`–`P0708`.
+- `P07A2`/`P07A3` identificam embreagem A presa desligada/engatada; `P07A4`/`P07A5` fazem o mesmo para a embreagem B.
+
+O resumo OBD Ford descreve a arquitetura de saída da DPS6: `P0805`, `P087A`, `P2831` e `P2836` são falhas ATIC; `P0806`/`P087B` são falhas dos sensores Hall; `P0809`/`P087E` e `P2835`/`P283A` são falhas de sequência. Isso é uma descrição do sistema Ford, não um diagnóstico de componente físico isolado.
+
+Fontes consultadas:
+- Ford 2012 MY OBD System Operation Summary for Fiesta, seção DPS6, especialmente páginas 105–106: https://www.fordservicecontent.com/ford_content/catalog/motorcraft/OBDSM1201_16.pdf
+- Manual de serviço Ford 2014 EcoSport, DPS6/6DCT250, tabela de DTC do TCM e condições de falha: https://stockespecas.com.br/wp-content/uploads/2023/09/codigo-de-falhas.pdf
+
+As descrições do catálogo são resumos em português. Elas não substituem os testes pinpoint Ford nem autorizam inferir qual componente deve ser substituído.
