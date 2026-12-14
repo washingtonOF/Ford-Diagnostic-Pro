@@ -424,27 +424,39 @@ class _DashboardState extends State<Dashboard> {
       // Identifica o adaptador pela rede que responde: HS-CAN e o ELM327
       // comum ou a chave em HS; MS-CAN so responde com chave HS/MS em MS.
       Future<bool> probeNet(uds.FordModuleTarget m) async {
-        await obd.configureCanTarget(m.txId, m.rxId);
         try {
+          await obd.configureCanTarget(m.txId, m.rxId);
           await obd.enterExtendedSession();
           return uds.udsModuleResponded(await obd.command('1902FF'));
+        } catch (e) {
+          await record('Sonda \${m.id}: $e');
+          return false;
         } finally {
           try { await obd.restoreDefaultSession(); } catch (_) {}
+          try { await obd.restoreCanAddressing(); } catch (_) {}
         }
       }
-      final hsOk = await probeNet(uds.hsCanModules.first);
-      final msOk = hsOk ? false : await probeNet(uds.msCanModules.first);
-      try { await obd.restoreCanAddressing(); } catch (_) {}
+      // Uma ECU sem resposta nao deve descartar a rede inteira.
+      String? hsModule;
+      for (final module in [uds.hsCanModules[0], uds.hsCanModules[1]]) {
+        if (await probeNet(module)) { hsModule = module.id; break; }
+      }
+      String? msModule;
+      if (hsModule == null) {
+        for (final module in [uds.msCanModules[0], uds.msCanModules[1]]) {
+          if (await probeNet(module)) { msModule = module.id; break; }
+        }
+      }
       if (mounted) {
         setState(() {
-          if (hsOk) {
+          if (hsModule != null) {
             canNetwork = 'HS';
-            didModuleId = 'PCM';
+            didModuleId = hsModule;
             adapterKind = 'ELM327 comum ou chave em HS-CAN';
             status = 'Conectado: rede HS-CAN (motor e cambio)';
-          } else if (msOk) {
+          } else if (msModule != null) {
             canNetwork = 'MS';
-            didModuleId = 'BCM';
+            didModuleId = msModule;
             adapterKind = 'Adaptador com chave HS/MS em MS-CAN';
             status = 'Conectado: rede MS-CAN (painel e carroceria)';
           } else {
