@@ -102,6 +102,7 @@ void main() {
     final dtcs = parseUdsDtcResponse('59 02 FF 28 72 00 09 08 05 00 01', 'TCM');
     expect(dtcs.map((d) => d.code), ['P2872', 'P0805']);
     expect(dtcs.map((d) => d.statusByte), [0x09, 0x01]);
+    expect(parseUdsDtcResponse('59 02 FF 00 00 00 09 28 72 00 09', 'TCM').map((d) => d.code), ['P2872']);
   });
   test('UDS rejeita cauda truncada sem publicar DTC parcial', () {
     expect(parseUdsDtcResponse('59 02 FF 28 72 00', 'TCM'), isEmpty);
