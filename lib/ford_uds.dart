@@ -64,14 +64,8 @@ class ModuleDtc {
 /// Somente leitura: nenhum comando de limpeza e enviado por aqui.
 List<ModuleDtc> parseUdsDtcResponse(String raw, String moduleId) {
   final bytes = elmPayloadBytes(raw);
-  var start = -1;
-  for (var i = 0; i + 1 < bytes.length; i++) {
-    if (bytes[i] == 0x59 && bytes[i + 1] == 0x02) {
-      start = i;
-      break;
-    }
-  }
-  if (start < 0 || start + 2 >= bytes.length) return [];
+  if (bytes.length < 3 || bytes[0] != 0x59 || bytes[1] != 0x02) return [];
+  const start = 0;
   // 59 02 inclui uma mascara de disponibilidade e registros UDS de
   // exatamente 4 bytes: DTC(3 bytes, incluindo failure type) + status(1).
   // Rejeitar caudas parciais evita transformar bytes truncados em DTCs.
@@ -96,5 +90,6 @@ List<ModuleDtc> parseUdsDtcResponse(String raw, String moduleId) {
 /// A resposta indica modulo presente (59) ou recusa UDS (7F)?
 bool udsModuleResponded(String raw) {
   final bytes = elmPayloadBytes(raw);
-  return bytes.contains(0x59) || bytes.contains(0x7F);
+  return (bytes.length >= 2 && bytes[0] == 0x59 && bytes[1] == 0x02) ||
+      (bytes.length >= 3 && bytes[0] == 0x7F && bytes[1] == 0x19);
 }
