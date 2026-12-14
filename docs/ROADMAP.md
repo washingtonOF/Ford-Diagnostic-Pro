@@ -11,8 +11,8 @@ Construir um **Especialista Ford**, começando pelo New Fiesta 1.6 Sigma PowerSh
 - [x] Manter TesterPresent em varreduras longas de DIDs.
 - [x] Restringir comandos AT nativos a uma allowlist explícita.
 - [x] Rejeitar respostas ISO-TP indexadas incompletas.
-- [ ] Resolver com evidência a exceção de registro DTC UDS final de três bytes.
-- [ ] Ampliar testes de estados UDS: positivo, negativo, timeout, resposta truncada e restauração de sessão/endereço.
+- [x] Remover a exceção não comprovada de registro DTC UDS de três bytes e rejeitar caudas incompletas.
+- [ ] Ampliar testes de estados UDS: positivo, negativo, timeout e restauração de sessão/endereço. Testes de parser positivo/truncado já foram adicionados.
 - [ ] Validar a compilação nativa Android sem gerar APK.
 - [ ] Fazer validação física com ELM327 no veículo, quando disponível.
 
