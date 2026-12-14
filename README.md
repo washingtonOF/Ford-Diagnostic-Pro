@@ -48,6 +48,22 @@ flutter test
 
 O workflow de correções roda análise e testes sem gerar APK. Uma compilação Android só deve ser solicitada depois das correções e validações previstas.
 
+## Preparar e executar localmente
+
+Pré-requisitos: Flutter SDK, Android SDK e aparelho Android com Bluetooth habilitado.
+
+```bash
+flutter doctor
+flutter pub get
+flutter analyze --no-fatal-infos
+flutter test
+flutter run
+```
+
+Antes de conectar, pareie o ELM327 nas configurações Bluetooth do Android. O app usa Bluetooth Classic RFCOMM/SPP; adaptadores BLE puros não são suportados pelo transporte atual. A chave HS/MS do adaptador, quando existir, precisa estar na rede correspondente à consulta.
+
+Faça as primeiras leituras com o veículo imobilizado e a ignição na condição recomendada pelo fabricante. Não execute limpeza de DTCs sem entender o efeito de apagar dados de diagnóstico.
+
 ## Documentação
 
 - `docs/AUDITORIA_TECNICA_2026-12-14.md`: achados, correções e pendências da auditoria.
