@@ -4,6 +4,19 @@ import 'package:ford_diagnostic_pro/ford_uds.dart';
 import 'package:ford_diagnostic_pro/incrementos.dart';
 
 void main() {
+  test('Catalogo DPS6 identifica sensores, embreagens e tambores', () {
+    expect(descriptionForDtc('P0715'), contains('I1SS'));
+    expect(descriptionForDtc('P0716'), contains('I1SS'));
+    expect(descriptionForDtc('P0717'), contains('I1SS'));
+    expect(descriptionForDtc('P2765'), contains('I2SS'));
+    expect(descriptionForDtc('P2766'), contains('I2SS'));
+    expect(descriptionForDtc('P2767'), contains('I2SS'));
+    expect(descriptionForDtc('P0720'), contains('OSS'));
+    expect(descriptionForDtc('P0805'), contains('ATIC'));
+    expect(descriptionForDtc('P087A'), contains('ATIC'));
+    expect(descriptionForDtc('P2831'), contains('tambor'));
+    expect(descriptionForDtc('P2836'), contains('tambor'));
+  });
   test('DTC confirmado', () {
     final codes = parseDtcResponse('43 08 05 28 72 00 00', '03');
     expect(codes.map((c) => c.code), containsAll(['P0805', 'P2872']));
