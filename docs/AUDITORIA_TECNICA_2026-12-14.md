@@ -32,6 +32,17 @@ A varredura podia continuar mesmo apos sequencias longas de ausencia de resposta
 
 **Correcao aplicada nesta branch:** envio de TesterPresent `3E00` a cada 20 consultas e interrupcao apos 12 respostas consecutivas de ausencia de dados. O Android permite `3E00`.
 
+
+### 4. Restauracao do filtro de recepcao ELM327
+As rotinas de consulta por modulo executam `AT CRA` para filtrar a resposta do modulo selecionado e depois chamam `AT AR` para voltar a recepcao adaptativa. O comando `AT AR` nao estava na allowlist nativa, portanto a restauracao era recusada silenciosamente.
+
+**Correcao aplicada nesta branch:** `AT AR` foi liberado como comando exato na allowlist. Nenhum comando UDS de escrita foi liberado.
+
+### 5. Respostas ISO-TP indexadas incompletas
+O parser aceitava sequencias indexadas com lacunas ou comprimento anunciado maior que os bytes recebidos, devolvendo fragmentos como se fossem uma resposta completa.
+
+**Correcao aplicada nesta branch:** exige indices contiguos iniciando em zero e comprimento total valido; respostas truncadas ou com lacunas agora retornam lista vazia. Foram acrescentados testes para os dois casos e para uma resposta indexada completa. A tela de VIN tambem deixou de exibir a resposta ELM bruta como se fosse o VIN quando a decodificacao falha.
+
 ## Tamanho do APK
 O tamanho elevado e explicado em parte pelo pacote debug e pela inclusao simultanea de tres arquiteturas. O arquivo `kernel_blob.bin` e as bibliotecas nativas representam a maior parte do tamanho descompactado. A proxima avaliacao deve comparar build release e APKs separados por ABI, sem gerar distribuicao ate os testes passarem.
 
