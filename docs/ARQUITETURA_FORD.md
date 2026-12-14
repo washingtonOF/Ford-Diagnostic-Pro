@@ -27,7 +27,7 @@ Ford New Fiesta SE 1.6 Sigma 2013/2014 com transmissão PowerShift DPS6. Adaptad
 - Catálogo, endereço candidato e módulo que efetivamente respondeu são estados diferentes; a interface deve mantê-los distintos.
 - Os endereços CAN e a disponibilidade de cada módulo precisam ser confirmados no veículo específico.
 - O TCM DPS6 ainda não tem conjunto de DIDs proprietários validado para temperatura, marcha real, atuadores ou adaptações.
-- O parser exige registros completos de quatro bytes (DTC de três bytes + status de um byte) e rejeita respostas com cauda incompleta. A validação de formato no veículo ainda depende de captura bruta.
+- O parser exige registros completos de quatro bytes (DTC de três bytes + status de um byte) e rejeita respostas com cauda incompleta. Respostas negativas UDS (7F 19 + NRC) são diferenciadas de respostas positivas sem DTCs. A validação de formato no veículo ainda depende de captura bruta.
 - O uso de 14 FFFFFF não corrige defeitos ativos e pode apagar informações úteis ao diagnóstico.
 - Não há validação física recente com o ELM327 conectado ao veículo.
 
