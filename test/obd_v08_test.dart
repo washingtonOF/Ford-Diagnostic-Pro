@@ -16,6 +16,19 @@ void main() {
     expect(descriptionForDtc('P087A'), contains('ATIC'));
     expect(descriptionForDtc('P2831'), contains('tambor'));
     expect(descriptionForDtc('P2836'), contains('tambor'));
+    expect(descriptionForDtc('P072B'), contains('ré'));
+    expect(descriptionForDtc('P072C'), contains('1ª marcha'));
+    expect(descriptionForDtc('P072D'), contains('2ª marcha'));
+    expect(descriptionForDtc('P072E'), contains('3ª marcha'));
+    expect(descriptionForDtc('P072F'), contains('4ª marcha'));
+    expect(descriptionForDtc('P073A'), contains('5ª marcha'));
+    expect(descriptionForDtc('P073B'), contains('6ª marcha'));
+    expect(descriptionForDtc('P2801'), contains('B'));
+    expect(descriptionForDtc('P2802'), contains('circuito baixo'));
+    expect(descriptionForDtc('P2803'), contains('circuito alto'));
+    expect(descriptionForDtc('P2805'), contains('A/B'));
+    expect(descriptionForDtc('P07A2'), contains('stuck off'));
+    expect(descriptionForDtc('P07A3'), contains('stuck on'));
   });
   test('DTC confirmado', () {
     final codes = parseDtcResponse('43 08 05 28 72 00 00', '03');
