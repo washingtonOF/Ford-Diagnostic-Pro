@@ -938,6 +938,20 @@ class _DashboardState extends State<Dashboard> {
     final responded = <String>{};
     try {
       await pausePolling();
+      // Trava de seguranca: so limpa com carro parado e motor desligado,
+      // confirmados por leitura nova de velocidade e RPM.
+      final rawSpeed = await obd.command('010D');
+      final speedData = obdData(rawSpeed, '41', '0D');
+      if (speedData == null || byteAt(speedData, 0) != 0) {
+        throw StateError('Limpeza bloqueada: velocidade zero nao confirmada.');
+      }
+      final rpmRaw = await obd.command('010C');
+      final rpmData = obdData(rpmRaw, '41', '0C');
+      final rpmA = rpmData == null ? null : byteAt(rpmData, 0);
+      final rpmB = rpmData == null ? null : byteAt(rpmData, 2);
+      if (rpmA == null || rpmB == null || rpmA * 256 + rpmB != 0) {
+        throw StateError('Limpeza bloqueada: motor desligado nao confirmado pelo RPM.');
+      }
       for (final module in activeModules) {
         if (!mounted) break;
         setState(() => moduleProgress =
@@ -951,9 +965,14 @@ class _DashboardState extends State<Dashboard> {
           final beforeBytes = v08.elmPayloadBytes(before);
           await record('Limpeza ' + module.id + ' - DTCs antes | ' + before.trim());
 
-          if (beforeBytes.length < 2 ||
-              beforeBytes[0] != 0x59 ||
-              beforeBytes[1] != 0x02) {
+          var positive = false;
+          for (var i = 0; i + 1 < beforeBytes.length; i++) {
+            if (beforeBytes[i] == 0x59 && beforeBytes[i + 1] == 0x02) {
+              positive = true;
+              break;
+            }
+          }
+          if (!positive) {
             skipped.add(module.id);
             await record('Limpeza ' + module.id + ': ignorado; sem resposta positiva 59 02.');
             continue;

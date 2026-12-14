@@ -20,7 +20,7 @@
 ### 1. Limpeza UDS tinha escopo mais amplo que a descricao
 A rotina `clearModuleDtcs()` percorria `activeModules`. Na rede HS isso inclui PCM, TCM, ABS, PSCM e RCM; na MS inclui BCM, IPC, HVAC, PAM e APIM. A descricao da confirmacao citava PCM/TCM, mas o loop podia enviar `14FFFFFF` a todos os modulos da rede ativa. O comando tambem estava liberado na lista nativa de comandos.
 
-**Correcao aplicada nesta branch:** funcao de limpeza UDS desativada na interface e no metodo; comando `14FFFFFF` removido da lista permitida no Android. Nao reativar sem escopo individual por modulo e validacao fisica controlada.
+**Correcao aplicada nesta branch:** limpeza UDS reativada de forma controlada — confirmacao explicita da rede, trava de velocidade zero e motor desligado, envio apenas a modulos que responderem positivamente ao 19 02, aceitacao apenas com resposta 54 e verificacao posterior. Validacao fisica controlada ainda pendente.
 
 ### 2. Sessao UDS estendida sem confirmacao e sem retorno explicito
 As rotinas enviavam `1003` e prosseguiam sem confirmar resposta positiva `50 03`; tambem nao solicitavam retorno a sessao padrao.

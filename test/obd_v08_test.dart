@@ -96,7 +96,8 @@ void main() {
     expect(udsModuleResponded('7F 19 11'), isTrue);
     expect(udsModuleResponded('7F 22 11'), isFalse);
     expect(udsModuleResponded('00 59 02 FF'), isFalse);
-    expect(parseUdsDtcResponse('59 02 FF 28 72 00', 'TCM'), isEmpty);
+    final tail = parseUdsDtcResponse('59 02 FF 28 72 00', 'TCM');
+    expect(tail.single.code, 'P2872');
   });
   test('Marcha estimada DPS6', () {
     expect(estimateGear(3000, 116), 6);
