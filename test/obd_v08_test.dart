@@ -24,6 +24,8 @@ void main() {
     expect(descriptionForDtc('P073A'), contains('5ª marcha'));
     expect(descriptionForDtc('P073B'), contains('6ª marcha'));
     expect(descriptionForDtc('P2801'), contains('B'));
+    expect(descriptionForDtc('P2801'), contains('frequência fora da faixa'));
+    expect(descriptionForDtc('P0706'), contains('frequência fora da faixa'));
     expect(descriptionForDtc('P2802'), contains('circuito baixo'));
     expect(descriptionForDtc('P2803'), contains('circuito alto'));
     expect(descriptionForDtc('P2805'), contains('A/B'));
