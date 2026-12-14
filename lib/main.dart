@@ -424,12 +424,21 @@ class _DashboardState extends State<Dashboard> {
       // Identifica o adaptador pela rede que responde: HS-CAN e o ELM327
       // comum ou a chave em HS; MS-CAN so responde com chave HS/MS em MS.
       Future<bool> probeNet(uds.FordModuleTarget m) async {
+        // Falha ao configurar AT SH/CRA e problema do adaptador: nao
+        // classificar como ECU ausente nem continuar para outra rede.
         try {
           await obd.configureCanTarget(m.txId, m.rxId);
-          await obd.enterExtendedSession();
-          return uds.udsModuleResponded(await obd.command('1902FF'));
         } catch (e) {
-          await record('Sonda ${m.id}: $e');
+          try { await obd.restoreCanAddressing(); } catch (_) {}
+          rethrow;
+        }
+        try {
+          await obd.enterExtendedSession();
+          final raw = await obd.command('1902FF');
+          await record('Sonda ${m.id} | bruto: ${raw.trim()}');
+          return uds.udsModuleResponded(raw);
+        } catch (e) {
+          await record('Sonda ${m.id}: ECU sem resposta valida: $e');
           return false;
         } finally {
           try { await obd.restoreDefaultSession(); } catch (_) {}
@@ -778,34 +787,61 @@ class _DashboardState extends State<Dashboard> {
     try {
       await pausePolling();
       Future<bool> probe(uds.FordModuleTarget m) async {
-        await obd.configureCanTarget(m.txId, m.rxId);
+        // Erro de AT SH/CRA e falha de configuracao do adaptador;
+        // deve abortar a deteccao, nao parecer ausencia de uma rede.
+        try {
+          await obd.configureCanTarget(m.txId, m.rxId);
+        } catch (_) {
+          try { await obd.restoreCanAddressing(); } catch (_) {}
+          rethrow;
+        }
         try {
           await obd.enterExtendedSession();
           final raw = await obd.command('1902FF');
           await record('Sonda rede ${m.id} | bruto: ${raw.trim()}');
           return uds.udsModuleResponded(raw);
+        } catch (e) {
+          await record('Sonda rede ${m.id}: ECU sem resposta valida: $e');
+          return false;
         } finally {
           try { await obd.restoreDefaultSession(); } catch (_) {}
+          try { await obd.restoreCanAddressing(); } catch (_) {}
         }
       }
-      final hs = await probe(uds.hsCanModules.first);
-      final ms = hs ? false : await probe(uds.msCanModules.first);
+
+      String? hsModule;
+      for (final module in [uds.hsCanModules[0], uds.hsCanModules[1]]) {
+        if (await probe(module)) {
+          hsModule = module.id;
+          break;
+        }
+      }
+      String? msModule;
+      if (hsModule == null) {
+        for (final module in [uds.msCanModules[0], uds.msCanModules[1]]) {
+          if (await probe(module)) {
+            msModule = module.id;
+            break;
+          }
+        }
+      }
       if (!mounted) return;
       setState(() {
-        if (hs) {
+        if (hsModule != null) {
           canNetwork = 'HS';
-          didModuleId = 'PCM';
-          status = 'Rede HS-CAN detectada (motor e cambio)';
-        } else if (ms) {
+          didModuleId = hsModule!;
+          status = 'Rede HS-CAN detectada (modulo ${hsModule})';
+        } else if (msModule != null) {
           canNetwork = 'MS';
-          didModuleId = 'BCM';
-          status = 'Rede MS-CAN detectada (painel e carroceria)';
+          didModuleId = msModule!;
+          status = 'Rede MS-CAN detectada (modulo ${msModule})';
         } else {
-          status = 'Nenhuma rede respondeu. Confira ignicao e adaptador.';
+          status = 'Nenhum modulo candidato respondeu. Confira ignicao, chave HS/MS e adaptador.';
         }
       });
-    } catch (e) { report(e); }
-    finally {
+    } catch (e) {
+      report(e);
+    } finally {
       try { await obd.restoreDefaultSession(); } catch (_) {}
       try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) setState(() => busy = false);
