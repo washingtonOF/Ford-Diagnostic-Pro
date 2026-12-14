@@ -82,7 +82,7 @@ List<ModuleDtc> parseUdsDtcResponse(String raw, String moduleId) {
   final result = <ModuleDtc>[];
   for (var i = recordsStart; i < bytes.length; i += 4) {
     final word = bytes[i] * 256 + bytes[i + 1];
-    if (word == 0 && bytes[i + 2] == 0 && bytes[i + 3] == 0) continue;
+    if (word == 0) continue; // 0000 nao e um codigo DTC utilizavel.
     final prefix = 'PCBU'[(word >> 14) & 3];
     final digit = (word >> 12) & 3;
     final suffix = (word & 0x0FFF).toRadixString(16).toUpperCase().padLeft(3, '0');
