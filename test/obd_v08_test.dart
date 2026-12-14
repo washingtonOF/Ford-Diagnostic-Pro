@@ -29,10 +29,21 @@ void main() {
     expect(descriptionForDtc('P2805'), contains('A/B'));
     expect(descriptionForDtc('P07A2'), contains('stuck off'));
     expect(descriptionForDtc('P07A3'), contains('stuck on'));
+    expect(descriptionForDtc('P06A6'), contains('I1SS'));
+    expect(descriptionForDtc('P06A7'), contains('I2SS'));
+    expect(descriptionForDtc('P06A8'), contains('OSS'));
+    expect(descriptionForDtc('P2872'), contains('A presa engatada'));
+    expect(descriptionForDtc('P287A'), contains('B presa engatada'));
+    expect(descriptionForDtc('P286F'), contains('embreagem A'));
+    expect(descriptionForDtc('P2877'), contains('embreagem B'));
+    expect(descriptionForDtc('P287B'), contains('não aprendida'));
+    expect(descriptionForDtc('U0100'), contains('ECM/PCM'));
+    expect(descriptionForDtc('P0741'), contains('não cadastrada'));
   });
   test('DTC confirmado', () {
     final codes = parseDtcResponse('43 08 05 28 72 00 00', '03');
     expect(codes.map((c) => c.code), containsAll(['P0805', 'P2872']));
+    expect(descriptionForDtc('P2872'), contains('A presa engatada'));
     expect(codes.first.status, 'Confirmado');
   });
   test('DTC com header CAN e frame curto', () {
