@@ -716,9 +716,14 @@ class _DashboardState extends State<Dashboard> {
           if (nrc != null) {
             responded.add(module.id);
             readErrors[module.id] = 'servico UDS 19 recusado pela ECU (NRC 0x$nrc)';
-          } else if (uds.udsHasPositiveDtcResponse(raw)) {
+          } else if (uds.udsIsValidDtcResponse(raw)) {
             responded.add(module.id);
             found[module.id] = uds.parseUdsDtcResponse(raw, module.id);
+          } else if (uds.udsHasPositiveDtcResponse(raw)) {
+            // A ECU positiva, mas a resposta 59 02 esta incompleta:
+            // nao publicar lista vazia como se significasse zero DTCs.
+            responded.add(module.id);
+            readErrors[module.id] = 'resposta UDS 59 02 incompleta ou malformada';
           }
           await record('Modulo ${module.id} UDS 19 | bruto: ${raw.trim()}');
         } catch (e) {
