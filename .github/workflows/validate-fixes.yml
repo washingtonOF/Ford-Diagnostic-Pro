@@ -50,4 +50,27 @@ jobs:
             exit 1
           fi
           printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$FLUTTER_SDK" "$ANDROID_SDK" > android/local.properties
+          SDKMANAGER="$(find "$ANDROID_SDK/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Android sdkmanager not found" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK" --licenses >/dev/null
+          NDK_PACKAGE="ndk;28.2.13676358"
+          NDK_DIR="$ANDROID_SDK/ndk/28.2.13676358"
+          installed=false
+          for attempt in 1 2 3; do
+            echo "Installing $NDK_PACKAGE (attempt $attempt/3)"
+            if yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK" --install "$NDK_PACKAGE"; then
+              installed=true
+              break
+            fi
+            echo "NDK installation attempt $attempt failed; clearing incomplete download before retry." >&2
+            rm -rf "$NDK_DIR" "$ANDROID_SDK/temp"
+            sleep 10
+          done
+          if [ "$installed" != true ]; then
+            echo "Could not install $NDK_PACKAGE after 3 attempts" >&2
+            exit 1
+          fi
           gradle -p android :app:compileDebugKotlin --no-daemon
