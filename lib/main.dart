@@ -973,13 +973,7 @@ class _DashboardState extends State<Dashboard> {
           final beforeBytes = v08.elmPayloadBytes(before);
           await record('Limpeza ' + module.id + ' - DTCs antes | ' + before.trim());
 
-          var positive = false;
-          for (var i = 0; i + 1 < beforeBytes.length; i++) {
-            if (beforeBytes[i] == 0x59 && beforeBytes[i + 1] == 0x02) {
-              positive = true;
-              break;
-            }
-          }
+          final positive = uds.udsIsValidDtcResponse(before);
           if (!positive) {
             skipped.add(module.id);
             await record('Limpeza ' + module.id + ': ignorado; sem resposta positiva 59 02.');
@@ -1051,7 +1045,7 @@ class _DashboardState extends State<Dashboard> {
         for (final entry in verification.entries)
           entry.key + ': ' + (entry.value.isEmpty ? 'nenhum DTC listado' : entry.value.map((d) => d.code).join(', ')),
         'Modulos sem verificacao pos-limpeza: ' + accepted.where((id) => !verification.containsKey(id)).join(', '),
-        'Restauracao de comunicacao: ' + (restorationFailed ? 'falhou; sequencia interrompida e nova tentativa no encerramento realizada.' : 'sem falhas detectadas durante a sequencia.'),
+        'Restauracao de comunicacao: ' + (restorationFailed ? 'falhou durante a sequencia; houve tentativa adicional no encerramento, mas o resultado nao foi confirmado.' : 'sem falhas detectadas durante a sequencia.'),
       ].join('\n');
       await record(reportText);
       if (mounted) {
