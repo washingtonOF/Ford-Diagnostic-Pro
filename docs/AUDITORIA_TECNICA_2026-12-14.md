@@ -25,7 +25,7 @@ A rotina `clearModuleDtcs()` percorria `activeModules`. Na rede HS isso inclui P
 ### 2. Sessao UDS estendida sem confirmacao e sem retorno explicito
 As rotinas enviavam `1003` e prosseguiam sem confirmar resposta positiva `50 03`; tambem nao solicitavam retorno a sessao padrao.
 
-**Correcao aplicada nesta branch:** helper valida resposta positiva da sessao estendida e helper de retorno `1001` valida `50 01`. As rotinas de leitura UDS tentam restaurar a sessao padrao no encerramento. O Android permite agora `1001`.
+**Correcao aplicada nesta branch:** helper valida resposta positiva da sessao estendida e helper de retorno `1001` valida `50 01`. As rotinas de leitura UDS tentam restaurar a sessao padrao no encerramento. O Android permite agora `1001`. As consultas por modulo foram isoladas: falha de sessao em um modulo e registrada e nao impede a tentativa nos modulos seguintes.
 
 ### 3. Varredura fina de 256 DIDs
 A varredura podia continuar mesmo apos sequencias longas de ausencia de resposta, e nao mantinha explicitamente a sessao UDS ativa.
