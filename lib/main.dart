@@ -403,7 +403,12 @@ class _DashboardState extends State<Dashboard> {
       Future<bool> probeNet(uds.FordModuleTarget m) async {
         await obd.command('AT SH ${m.txId}');
         await obd.command('AT CRA ${m.rxId}');
-        return uds.udsModuleResponded(await obd.command('1902FF'));
+        try {
+          await obd.enterExtendedSession();
+          return uds.udsModuleResponded(await obd.command('1902FF'));
+        } finally {
+          try { await obd.restoreDefaultSession(); } catch (_) {}
+        }
       }
       final hsOk = await probeNet(uds.hsCanModules.first);
       final msOk = hsOk ? false : await probeNet(uds.msCanModules.first);
@@ -752,9 +757,14 @@ class _DashboardState extends State<Dashboard> {
       Future<bool> probe(uds.FordModuleTarget m) async {
         await obd.command('AT SH ${m.txId}');
         await obd.command('AT CRA ${m.rxId}');
-        final raw = await obd.command('1902FF');
-        await record('Sonda rede ${m.id} | bruto: ${raw.trim()}');
-        return uds.udsModuleResponded(raw);
+        try {
+          await obd.enterExtendedSession();
+          final raw = await obd.command('1902FF');
+          await record('Sonda rede ${m.id} | bruto: ${raw.trim()}');
+          return uds.udsModuleResponded(raw);
+        } finally {
+          try { await obd.restoreDefaultSession(); } catch (_) {}
+        }
       }
       final hs = await probe(uds.hsCanModules.first);
       final ms = hs ? false : await probe(uds.msCanModules.first);
