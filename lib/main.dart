@@ -43,6 +43,29 @@ class ObdService {
     return raw;
   }
 
+  /// Configura enderecamento fisico e filtro de resposta para um modulo.
+  /// Nao continua se o ELM327 nao confirmar os dois comandos AT.
+  Future<void> configureCanTarget(String txId, String rxId) async {
+    for (final cmd in ['AT SH $txId', 'AT CRA $rxId']) {
+      final response = (await command(cmd)).trim().toUpperCase();
+      if (!response.contains('OK') || response.contains('ERROR') ||
+          response.contains('?')) {
+        throw StateError('ELM327 nao confirmou $cmd: $response');
+      }
+    }
+  }
+
+  /// Retorna ao filtro automatico e ao endereco funcional OBD-II.
+  Future<void> restoreCanAddressing() async {
+    for (final cmd in ['AT AR', 'AT SH 7DF']) {
+      final response = (await command(cmd)).trim().toUpperCase();
+      if (!response.contains('OK') || response.contains('ERROR') ||
+          response.contains('?')) {
+        throw StateError('ELM327 nao confirmou $cmd: $response');
+      }
+    }
+  }
+
   Future<void> initialize() async {
     for (final cmd in ['ATZ', 'ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATSP0']) {
       final response = (await command(cmd)).toUpperCase();
@@ -401,8 +424,7 @@ class _DashboardState extends State<Dashboard> {
       // Identifica o adaptador pela rede que responde: HS-CAN e o ELM327
       // comum ou a chave em HS; MS-CAN so responde com chave HS/MS em MS.
       Future<bool> probeNet(uds.FordModuleTarget m) async {
-        await obd.command('AT SH ${m.txId}');
-        await obd.command('AT CRA ${m.rxId}');
+        await obd.configureCanTarget(m.txId, m.rxId);
         try {
           await obd.enterExtendedSession();
           return uds.udsModuleResponded(await obd.command('1902FF'));
@@ -412,10 +434,7 @@ class _DashboardState extends State<Dashboard> {
       }
       final hsOk = await probeNet(uds.hsCanModules.first);
       final msOk = hsOk ? false : await probeNet(uds.msCanModules.first);
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) {
         setState(() {
           if (hsOk) {
@@ -663,8 +682,7 @@ class _DashboardState extends State<Dashboard> {
               'Consultando ${module.id} (${module.name})...');
         }
         try {
-          await obd.command('AT SH ${module.txId}');
-          await obd.command('AT CRA ${module.rxId}');
+          await obd.configureCanTarget(module.txId, module.rxId);
           await obd.enterExtendedSession();
           var raw = await obd.command('1902FF');
           if (!uds.udsModuleResponded(raw)) {
@@ -692,10 +710,7 @@ class _DashboardState extends State<Dashboard> {
     finally {
       // Restaura a sessao da ECU antes de voltar ao enderecamento generico.
       try { await obd.restoreDefaultSession(); } catch (_) {}
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) {
         setState(() { busy = false; readingModules = false; moduleProgress = ''; });
       }
@@ -720,8 +735,7 @@ class _DashboardState extends State<Dashboard> {
     setState(() => busy = true);
     try {
       await pausePolling();
-      await obd.command('AT SH ${module.txId}');
-      await obd.command('AT CRA ${module.rxId}');
+      await obd.configureCanTarget(module.txId, module.rxId);
       // Sessao estendida UDS: muitos dados Ford so respondem nela.
       final session = await obd.enterExtendedSession();
       final raw = await obd.command('22$did');
@@ -737,10 +751,7 @@ class _DashboardState extends State<Dashboard> {
     } catch (e) { report(e); }
     finally {
       try { await obd.restoreDefaultSession(); } catch (_) {}
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) setState(() => busy = false);
       resumePolling();
     }
@@ -755,8 +766,7 @@ class _DashboardState extends State<Dashboard> {
     try {
       await pausePolling();
       Future<bool> probe(uds.FordModuleTarget m) async {
-        await obd.command('AT SH ${m.txId}');
-        await obd.command('AT CRA ${m.rxId}');
+        await obd.configureCanTarget(m.txId, m.rxId);
         try {
           await obd.enterExtendedSession();
           final raw = await obd.command('1902FF');
@@ -785,10 +795,7 @@ class _DashboardState extends State<Dashboard> {
     } catch (e) { report(e); }
     finally {
       try { await obd.restoreDefaultSession(); } catch (_) {}
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) setState(() => busy = false);
       resumePolling();
     }
@@ -804,8 +811,7 @@ class _DashboardState extends State<Dashboard> {
       const dids = {'F188': 'Estrategia', 'F10A': 'Calibracao', 'F18C': 'Serie'};
       for (final module in activeModules) {
         try {
-          await obd.command('AT SH ${module.txId}');
-          await obd.command('AT CRA ${module.rxId}');
+          await obd.configureCanTarget(module.txId, module.rxId);
           await obd.enterExtendedSession();
           for (final entry in dids.entries) {
             final raw = await obd.command('22${entry.key}');
@@ -834,10 +840,7 @@ class _DashboardState extends State<Dashboard> {
     } catch (e) { report(e); }
     finally {
       try { await obd.restoreDefaultSession(); } catch (_) {}
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) setState(() => busy = false);
       resumePolling();
     }
@@ -871,8 +874,7 @@ class _DashboardState extends State<Dashboard> {
     setState(() { busy = true; didScanResults.clear(); });
     try {
       await pausePolling();
-      await obd.command('AT SH ${module.txId}');
-      await obd.command('AT CRA ${module.rxId}');
+      await obd.configureCanTarget(module.txId, module.rxId);
       await obd.enterExtendedSession();
       for (var i = 0; i < candidates.length; i++) {
         final did = candidates[i];
@@ -899,10 +901,7 @@ class _DashboardState extends State<Dashboard> {
     } catch (e) { report(e); }
     finally {
       try { await obd.restoreDefaultSession(); } catch (_) {}
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) setState(() { busy = false; didScanProgress = ''; });
       resumePolling();
     }
@@ -924,8 +923,7 @@ class _DashboardState extends State<Dashboard> {
     setState(() { busy = true; didMonitorResult = 'Monitorando $did...'; });
     try {
       await pausePolling();
-      await obd.command('AT SH ${module.txId}');
-      await obd.command('AT CRA ${module.rxId}');
+      await obd.configureCanTarget(module.txId, module.rxId);
       await obd.enterExtendedSession();
       final samples = <List<int>>[];
       for (var i = 0; i < 30; i++) {
@@ -964,10 +962,7 @@ class _DashboardState extends State<Dashboard> {
     } catch (e) { report(e); }
     finally {
       try { await obd.restoreDefaultSession(); } catch (_) {}
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) setState(() => busy = false);
       resumePolling();
     }
@@ -990,8 +985,7 @@ class _DashboardState extends State<Dashboard> {
     setState(() { busy = true; didScanResults.clear(); });
     try {
       await pausePolling();
-      await obd.command('AT SH ${module.txId}');
-      await obd.command('AT CRA ${module.rxId}');
+      await obd.configureCanTarget(module.txId, module.rxId);
       await obd.enterExtendedSession();
       var consecutiveNoResponses = 0;
       for (var i = 0; i < 256; i++) {
@@ -1035,10 +1029,7 @@ class _DashboardState extends State<Dashboard> {
     } catch (e) { report(e); }
     finally {
       try { await obd.restoreDefaultSession(); } catch (_) {}
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) setState(() { busy = false; didScanProgress = ''; });
       resumePolling();
     }
