@@ -992,12 +992,11 @@ class _DashboardState extends State<Dashboard> {
 
           final after = await obd.command('1902FF');
           await record('Limpeza ' + module.id + ' - verificacao | ' + after.trim());
-          final afterBytes = v08.elmPayloadBytes(after);
-          if (afterBytes.length >= 2 &&
-              afterBytes[0] == 0x59 &&
-              afterBytes[1] == 0x02) {
+          if (uds.udsIsValidDtcResponse(after)) {
             verification[module.id] =
                 uds.parseUdsDtcResponse(after, module.id);
+          } else {
+            await record('Limpeza ' + module.id + ': verificacao pos-limpeza inconclusiva; resposta 59 02 ausente ou incompleta.');
           }
         } catch (e) {
           rejected.add(module.id + ' (erro: ' + e.toString() + ')');
