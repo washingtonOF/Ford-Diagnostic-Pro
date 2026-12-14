@@ -93,16 +93,28 @@ List<ModuleDtc> parseUdsDtcResponse(String raw, String moduleId) {
   return result;
 }
 
-/// A resposta indica modulo presente (59 02) ou recusa UDS (7F 19)?
-/// Procura a assinatura em qualquer posicao porque algumas respostas podem
-/// conter bytes de cabecalho antes do payload ja identificado pelo ELM.
-bool udsModuleResponded(String raw) {
+/// Resposta positiva do servico UDS 19 02 (59 02).
+bool udsHasPositiveDtcResponse(String raw) {
   final bytes = elmPayloadBytes(raw);
   for (var i = 0; i + 1 < bytes.length; i++) {
     if (bytes[i] == 0x59 && bytes[i + 1] == 0x02) return true;
-    if (i + 2 < bytes.length && bytes[i] == 0x7F && bytes[i + 1] == 0x19) {
-      return true;
-    }
   }
   return false;
 }
+
+/// Retorna o NRC de uma resposta negativa ao servico UDS 19, se presente.
+/// O codigo e hexadecimal com dois digitos; null significa sem 7F 19.
+String? udsNegativeResponseNrc(String raw) {
+  final bytes = elmPayloadBytes(raw);
+  for (var i = 0; i + 2 < bytes.length; i++) {
+    if (bytes[i] == 0x7F && bytes[i + 1] == 0x19) {
+      return bytes[i + 2].toRadixString(16).toUpperCase().padLeft(2, '0');
+    }
+  }
+  return null;
+}
+
+/// A ECU respondeu ao servico 19, positivamente ou com recusa UDS.
+/// Isso indica comunicacao, nao significa que a consulta foi aceita.
+bool udsModuleResponded(String raw) =>
+    udsHasPositiveDtcResponse(raw) || udsNegativeResponseNrc(raw) != null;
