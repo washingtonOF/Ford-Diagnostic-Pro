@@ -23,9 +23,13 @@ class MainActivity : FlutterActivity() {
     private val uuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private val channelName = "ford_diagnostic/obd"
     private val requestCode = 2001
-    private var pending: MethodChannel.Result? = null
-    private var pendingMethod: String? = null
-    private var pendingArgs: Map<*, *>? = null
+    private data class PendingPermissionCall(
+        val method: String,
+        val args: Map<*, *>?,
+        val result: MethodChannel.Result
+    )
+    private val pendingPermissionCalls = mutableListOf<PendingPermissionCall>()
+    private var permissionRequestInFlight = false
 
     private fun adapter(): BluetoothAdapter? =
         (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
@@ -36,8 +40,20 @@ class MainActivity : FlutterActivity() {
             val args = call.arguments as? Map<*, *>
             if (Build.VERSION.SDK_INT >= 31 &&
                 ActivityCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-                pending = result; pendingMethod = call.method; pendingArgs = args
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.BLUETOOTH_CONNECT), requestCode)
+                pendingPermissionCalls.add(PendingPermissionCall(call.method, args, result))
+                if (!permissionRequestInFlight) {
+                    permissionRequestInFlight = true
+                    try {
+                        ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.BLUETOOTH_CONNECT), requestCode)
+                    } catch (e: Exception) {
+                        permissionRequestInFlight = false
+                        val queued = pendingPermissionCalls.toList()
+                        pendingPermissionCalls.clear()
+                        queued.forEach {
+                            it.result.error("PERMISSION", e.message ?: "Não foi possível solicitar permissão Bluetooth", null)
+                        }
+                    }
+                }
             } else execute(call.method, args, result)
         }
     }
@@ -45,11 +61,14 @@ class MainActivity : FlutterActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == this.requestCode) {
-            val r = pending; val m = pendingMethod; val a = pendingArgs
-            pending = null; pendingMethod = null; pendingArgs = null
-            if (r != null && m != null) {
-                if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) execute(m, a, r)
-                else r.error("PERMISSION", "Permissão Bluetooth negada", null)
+            permissionRequestInFlight = false
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val queued = pendingPermissionCalls.toList()
+            pendingPermissionCalls.clear()
+            queued.forEach { pendingCall ->
+                if (granted) execute(pendingCall.method, pendingCall.args, pendingCall.result)
+                else pendingCall.result.error("PERMISSION", "Permissão Bluetooth negada", null)
             }
         }
     }
