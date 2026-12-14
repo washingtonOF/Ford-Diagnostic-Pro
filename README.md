@@ -32,7 +32,7 @@ A limpeza apaga informações úteis ao diagnóstico e não corrige defeitos fí
 - A presença de um módulo no catálogo não significa que ele esteja instalado, acessível ou que tenha respondido no veículo.
 - Os endereços CAN e a comunicação UDS precisam ser confirmados no New Fiesta específico e com o adaptador utilizado.
 - O acesso ao TCM DPS6, a leitura de DIDs proprietários e os resultados do parser UDS ainda precisam de validação com capturas reais.
-- A interpretação de um registro UDS final de três bytes permanece uma exceção não comprovada; consulte a auditoria técnica.
+- O parser UDS agora rejeita registros incompletos: cada DTC precisa conter três bytes de código e um byte de status. A interpretação só será considerada validada no veículo após captura bruta.
 - Não há validação física recente com o adaptador conectado ao carro.
 - Não estão habilitados procedimentos de adaptação de embreagem, reset KAM, programação ou testes ativos de atuadores.
 
