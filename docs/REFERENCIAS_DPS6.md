@@ -81,3 +81,22 @@ Fontes consultadas:
 - Manual de serviço Ford 2014 EcoSport, DPS6/6DCT250, tabela de DTC do TCM e condições de falha: https://stockespecas.com.br/wp-content/uploads/2023/09/codigo-de-falhas.pdf
 
 As descrições do catálogo são resumos em português. Elas não substituem os testes pinpoint Ford nem autorizam inferir qual componente deve ser substituído.
+
+## Revisão complementar do catálogo DTC
+
+Consulta adicional do Ford 2019 MY OBD System Operation Summary (seção DPS6, páginas 315–318) e do manual de serviço Fiesta 2014/2016 confirmou os seguintes pontos:
+
+- `P06A6`, `P06A7` e `P06A8` correspondem a falhas de alimentação/referência dos sensores I1SS, I2SS e OSS, respectivamente.
+- `U0100` é armazenado quando o TCM deixa de receber mensagens CAN do ECM; não significa perda de comunicação entre TCM e PCM.
+- `P2872` é embreagem A presa engatada. `P287A` é embreagem B presa engatada.
+- O manual DPS6 também lista `P286F` (tempo de desengate da embreagem A lento), `P2877` (tempo de desengate da embreagem B lento) e `P287B` (calibração do garfo não aprendida).
+- `P090B` é falha de desempenho do circuito do atuador da embreagem B; `P285C` e `P2860` são falhas de desempenho dos circuitos dos atuadores dos tambores A e B.
+- `P0741` é uma falha de embreagem do conversor de torque, arquitetura que não existe na DPS6 de dupla embreagem seca. A entrada foi retirada do catálogo específico.
+- `P2871`, `P0807`, `P0808`, `P0810`, `P0901` e `P2787` foram removidos do catálogo específico enquanto não houver confirmação de aplicabilidade/definição no manual DPS6 consultado. O código desconhecido continuará exibindo a mensagem de descrição não cadastrada, em vez de uma descrição genérica possivelmente enganosa.
+
+Fontes:
+- Ford 2019 MY OBD System Operation Summary for Gasoline Engines, DPS6, pp. 315–318: https://www.fordservicecontent.com/Ford_Content/catalog/motorcraft/OBDSM1900.pdf
+- Ford Fiesta 2014 Workshop Manual, DPS6 DTC chart and pinpoint tests: https://vnx.su/content/avto/ford/fiesta-2014/Resources/Service_Manual/serg1635863.htm
+- Ford Fiesta 2016 DPS6 Pinpoint Test N: https://lemon-manuals.la/Ford/2016/Fiesta%20S%2C%204D%20Hatchback%2C%20Automatic%20DCT%20Trans/Repair%20and%20Diagnosis/Transmission/Automatic%20Trans/Automatic%20Transmission%20-%206-Speed%20POWERSHIFT%20Transmission%20-%20DPS6%2F6DCT250/Diagnosis%20And%20Testing/Automatic%20Transmission/Pinpoint%20Test%28s%29/Pinpoint%20Test%20N%20%3A%20Check%20Clutch%20PIDS/Notes/
+
+As descrições são resumos de referência e não identificam sozinhas a peça defeituosa. O diagnóstico deve seguir o teste pinpoint aplicável ao ano/modelo e à calibração do veículo.
