@@ -1,73 +1,65 @@
-# Ford Diagnostic Pro — Flutter + Android Bluetooth Classic
+# Ford Diagnostic Pro
 
-Aplicativo Android de diagnóstico OBD-II genérico, voltado ao **Ford New Fiesta SE 1.6 Sigma 2013/2014 PowerShift DPS6**. A única escrita permitida é a limpeza de falhas genéricas (modo 04), com confirmação e travas de segurança.
+Aplicativo Android em Flutter para diagnóstico OBD-II e diagnóstico Ford, com foco inicial no **Ford New Fiesta SE 1.6 Sigma 2013/2014 com transmissão PowerShift DPS6**.
 
-## Funcionalidades implementadas
+## Conexão
 
-- Lista adaptadores Bluetooth **já pareados** pelo Android e conecta por RFCOMM SPP ao ELM327 azul.
-- Inicialização ELM327, identificação (`ATI`), protocolo (`ATDP`), descoberta de PIDs genéricos suportados.
-- Sensores genéricos: temperatura, RPM, velocidade, carga, temperatura de admissão, tensão da ECU, acelerador, avanço de ignição, pressão de admissão e temperatura ambiente quando anunciados.
-- Prontidão dos monitores e luz MIL (PID 0101), freeze frame (modo 02) e VIN decodificado com remontagem ISO-TP.
-- Leitura de falhas por módulo Ford na rede HS-CAN via UDS somente leitura (PCM, TCM, ABS, direção elétrica e airbag), com endereçamento CAN por módulo.
-- Indicador de marcha estimada do PowerShift DPS6 (relação rotação x velocidade, com as relações reais das marchas e do diferencial; não é leitura direta do TCM).
-- Leitura de DTCs genéricos modos 03, 07 e 0A, com descrição em português para códigos comuns e pesquisa do código no Google; VIN bruto (0902).
-- Limpeza de falhas genéricas (modo 04) somente com veículo parado, velocidade zero e RPM zero confirmados pelo veículo, confirmação do usuário e releitura do modo 03 depois.
-- Reconexão automática ao último adaptador após queda de comunicação (até 5 tentativas) e tela mantida acesa enquanto conectado.
-- Estatísticas de viagem persistentes (distância e combustível estimado por MAF), com botão para zerar.
-- Histórico persistente via `shared_preferences`, limitado a 1.000 entradas, com exportação em PDF e cópia para a área de transferência.
-- Não implementa diagnóstico de módulos Ford TCM/ABS/BCM, testes ativos, codificação ou adaptações.
+- Conexão com adaptadores ELM327 Bluetooth Classic já pareados no Android, usando RFCOMM/SPP.
+- Não há conexão OBD2 por Wi-Fi no escopo do projeto.
+- A compatibilidade depende da qualidade e dos recursos reais do adaptador ELM327 utilizado.
 
-## Preparar no VS Code (Windows)
+## Funcionalidades presentes no código
 
-**Pré-requisitos:** Flutter SDK no PATH, Android SDK, celular Android com depuração USB, cabo USB. Não precisa abrir emulador.
+- Inicialização e identificação do ELM327, protocolo e PIDs genéricos suportados.
+- Painel de sensores OBD-II: temperatura do motor, RPM, velocidade, carga, temperatura de admissão, tensão, acelerador, avanço, pressão de admissão e temperatura ambiente, quando disponíveis.
+- Leitura de DTCs genéricos nos modos 03, 07 e 0A; prontidão dos monitores, MIL, freeze frame e VIN.
+- Consultas UDS de leitura (serviços 19 e 22) com endereçamento físico CAN para os módulos catalogados nas redes HS-CAN e MS-CAN.
+- Explorador e varredura de DIDs somente leitura.
+- Indicador de marcha DPS6 estimada por relação entre RPM e velocidade; não é leitura direta do TCM.
+- Estatísticas de viagem e consumo estimado pelo MAF, gráficos locais e histórico com exportação PDF/CSV/cópia.
 
-Abra um terminal PowerShell em uma pasta de trabalho, por exemplo `C:\Projetos`:
+## Limpeza de falhas
 
-```powershell
-flutter doctor
-flutter create --org com.example ford_diagnostic_pro
-```
+O aplicativo mantém dois fluxos distintos:
 
-**Depois** copie o conteúdo deste pacote para dentro da pasta `ford_diagnostic_pro`, substituindo os arquivos correspondentes (`lib`, `android/app/src/main`, `pubspec.yaml`, README e `.gitignore`). Não exclua os arquivos gerados por `flutter create`.
+- **Limpeza OBD-II modo 04:** com confirmação do usuário e verificações de velocidade e RPM.
+- **Limpeza UDS forçada (14 FFFFFF):** botão preservado para tentar a limpeza completa dos DTCs nos módulos que responderem positivamente à consulta UDS na rede selecionada. Exige confirmação, velocidade zero e RPM zero confirmados, consulta prévia, resposta positiva de limpeza e verificação posterior.
 
-```powershell
-cd ford_diagnostic_pro
+A limpeza apaga informações úteis ao diagnóstico e não corrige defeitos físicos. Falhas causadas por defeitos ativos podem retornar. Não execute a rotina sem compreender o risco e sem veículo imobilizado.
+
+## O que ainda não está validado
+
+- A presença de um módulo no catálogo não significa que ele esteja instalado, acessível ou que tenha respondido no veículo.
+- Os endereços CAN e a comunicação UDS precisam ser confirmados no New Fiesta específico e com o adaptador utilizado.
+- O acesso ao TCM DPS6, a leitura de DIDs proprietários e os resultados do parser UDS ainda precisam de validação com capturas reais.
+- A interpretação de um registro UDS final de três bytes permanece uma exceção não comprovada; consulte a auditoria técnica.
+- Não há validação física recente com o adaptador conectado ao carro.
+- Não estão habilitados procedimentos de adaptação de embreagem, reset KAM, programação ou testes ativos de atuadores.
+
+## Desenvolvimento e validação
+
+A validação automatizada executa:
+
+```bash
 flutter pub get
-flutter devices
-flutter run
+flutter analyze --no-fatal-infos
+flutter test
 ```
 
-O Android deve estar com o ELM327 pareado nas configurações do sistema antes de usar o botão **Pareados**. Teste com o carro parado, ignição ligada e o motor desligado no primeiro contato.
+O workflow de correções roda análise e testes sem gerar APK. Uma compilação Android só deve ser solicitada depois das correções e validações previstas.
 
-## Gerar APK
+## Documentação
 
-```powershell
-flutter build apk --debug
-```
+- `docs/AUDITORIA_TECNICA_2026-12-14.md`: achados, correções e pendências da auditoria.
+- `docs/ARQUITETURA_FORD.md`: arquitetura e limites técnicos.
+- `docs/ROADMAP.md`: etapas futuras.
+- `docs/TESTE_NO_CARRO.md`: roteiro de validação física.
 
-Arquivo esperado no computador: `build\app\outputs\flutter-apk\app-debug.apk`. O APK de release requer configuração de assinatura para distribuição; `flutter build apk --release` pode ser usado para testes locais conforme configuração do Flutter.
+## Princípios do projeto
 
-## Subir ao GitHub
-
-```powershell
-git init
-git add .
-git commit -m "feat: primeiro diagnostico OBD2 Ford com ELM327"
-git branch -M main
-git remote add origin https://github.com/SEU_USUARIO/ford-diagnostic-pro.git
-git push -u origin main
-```
-
-Crie o repositório vazio no GitHub antes de executar `git push`; substitua `SEU_USUARIO`. Não envie arquivos de assinatura, segredos nem histórico do veículo.
-
-## Limitações importantes
-
-- Este pacote é **código-fonte**, não APK pronto. Precisa do scaffold `flutter create` e compilação no seu computador.
-- Ainda não houve teste físico com seu adaptador. Clones ELM327 variam em estabilidade e protocolos.
-- Os módulos Ford proprietários podem exigir HS-CAN/MS-CAN e hardware compatível. Não garantimos acesso ao TCM com o ELM327 azul.
-- O leitor DTC básico é preliminar e precisa ser validado com respostas reais antes de ser usado como diagnóstico conclusivo.
-- Sem codificação, adaptação ou testes ativos. A limpeza do modo 04 apaga também freeze frame e monitores de prontidão; não corrige defeitos nem limpa falhas específicas do TCM.
-
-
-## V0.4 — catálogo Ford e roteiro de implementação avançada
-O aplicativo agora lista módulos Ford como **catálogo planejado** (não como módulos detectados). Consulte `docs/ARQUITETURA_FORD.md` para os requisitos técnicos de diagnóstico avançado. O acesso TCM/ABS/BCM ainda não foi implementado; esta versão não equivale ao FORScan.
+- Preservar telas e funcionalidades existentes.
+- Não confundir catálogo, tentativa de consulta e módulo que realmente respondeu.
+- Não inventar DIDs, parâmetros ou procedimentos Ford.
+- Diferenciar valores medidos de estimativas.
+- Manter o botão de limpeza forçada, com controles de segurança e transparência.
+- Não gerar APK enquanto as correções desta etapa não forem concluídas.
