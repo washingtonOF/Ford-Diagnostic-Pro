@@ -1,26 +1,46 @@
-# Ford Diagnostic Pro — arquitetura para evolução estilo FORScan
+# Ford Diagnostic Pro — arquitetura
 
-## Veículo alvo
-Ford New Fiesta SE 1.6 Sigma 2013/2014, transmissão PowerShift DPS6. Adaptador inicial: ELM327 Bluetooth Classic SPP azul.
+## Veículo-alvo
 
-## O que existe nesta versão
-- Android Kotlin: pareamento, RFCOMM SPP, inicialização ELM327 e lista restrita de comandos de leitura.
-- Flutter: dashboard, PIDs genéricos suportados, leitura DTC modo 03, respostas brutas modos 07/0A e 09 02, histórico local limitado a 1000 eventos.
-- Catálogo de módulos Ford com avisos de compatibilidade. NÃO realiza comunicação UDS/ISO-TP com esses módulos.
+Ford New Fiesta SE 1.6 Sigma 2013/2014 com transmissão PowerShift DPS6. Adaptador inicial: ELM327 Bluetooth Classic SPP.
 
-## Camadas necessárias para alcançar recursos semelhantes ao FORScan
-1. Transporte Bluetooth resiliente: timeouts, reconexão, cancelamento, buffer de quadros e detecção de clones.
-2. CAN/ISO-TP: cabeçalhos AT SH, filtros, endereçamento físico/funcional, respostas multiquadro e flow control, apenas após validação por ECU.
-3. Descoberta de ECU: identificação de rede, módulos realmente presentes, serviços suportados e matriz de permissões por módulo.
-4. Diagnóstico Ford: DTCs por ECU com status e freeze frames, dados específicos de PCM/TCM/ABS/BCM/PSCM/IPC.
-5. Telemetria: banco local estruturado, gráficos e exportação de sessões.
-6. Serviços especiais e testes ativos: somente comandos específicos documentados e testados, com pré-condições (carro imobilizado, tensão estável, temperatura adequada), confirmação e possibilidade de abortar. Não habilitar por padrão.
+## Transporte e conexão
 
-## Restrições reais do ELM327 azul
-- Bluetooth Classic SPP; Web Bluetooth BLE não substitui SPP.
-- Adaptadores baratos podem não implementar comandos CAN avançados e não alcançar a rede MS-CAN.
-- Não é possível garantir acesso completo a todos os módulos com esse hardware.
-- Para diagnóstico ampliado Ford, um adaptador com HS-CAN/MS-CAN ou compatibilidade comprovada pode ser necessário.
+- Android Kotlin gerencia dispositivos Bluetooth já pareados e conexão RFCOMM/SPP.
+- A allowlist nativa restringe comandos AT, OBD-II e UDS aos comandos usados pelo aplicativo.
+- O serviço UDS de escrita 14FFFFFF é uma exceção deliberada e exclusiva para a limpeza forçada de DTCs, com confirmação e pré-condições verificadas no Flutter.
+- O projeto não implementa conexão OBD2 por Wi-Fi.
+- A compatibilidade depende do firmware e dos recursos reais do adaptador; clones ELM327 podem não suportar corretamente comandos CAN avançados.
 
-## Segurança
-NUNCA enviar comandos de apagamento DTC, reprogramação, ajuste de embreagens, atuação em freios, airbag ou direção sem implementação validada e controle explícito de segurança. As telas de catálogo não representam conexão nem suporte confirmado.
+## Funcionalidades já presentes no código
+
+- Flutter: painel de PIDs genéricos, DTCs modos 03/07/0A, prontidão, MIL, freeze frame e leitura de VIN.
+- Catálogo de alvos CAN para módulos Ford em HS-CAN e MS-CAN.
+- Consultas UDS de leitura 19 02 para DTCs e 22 xxxx para DIDs.
+- Configuração de endereçamento físico com AT SH e filtro de resposta AT CRA; restauração com AT AR e AT SH 7DF.
+- Confirmação da sessão estendida 10 03 e tentativa de retorno à sessão padrão 10 01.
+- Varredura de DIDs com TesterPresent 3E00 em consultas longas e interrupção após uma sequência de ausência de respostas.
+- Limpeza UDS 14 FFFFFF no botão de limpeza forçada, restrita aos módulos que respondem positivamente à consulta prévia. A rotina verifica velocidade zero e RPM zero, exige confirmação e confere resposta positiva 54 e leitura posterior.
+
+## Limites de implementação e validação
+
+- Catálogo, endereço candidato e módulo que efetivamente respondeu são estados diferentes; a interface deve mantê-los distintos.
+- Os endereços CAN e a disponibilidade de cada módulo precisam ser confirmados no veículo específico.
+- O TCM DPS6 ainda não tem conjunto de DIDs proprietários validado para temperatura, marcha real, atuadores ou adaptações.
+- O parser mantém uma exceção para registro DTC final de três bytes. Sem captura bruta verificável, não considerar essa interpretação validada.
+- O uso de 14 FFFFFF não corrige defeitos ativos e pode apagar informações úteis ao diagnóstico.
+- Não há validação física recente com o ELM327 conectado ao veículo.
+
+## Fora do escopo até validação
+
+- Reset KAM do TCM, adaptação de embreagem, programação e codificação.
+- Testes ativos de atuadores, freios, airbag ou direção.
+- Comandos de escrita UDS diferentes da limpeza explícita 14 FFFFFF.
+- Conexão OBD2 por Wi-Fi.
+
+## Evolução segura
+
+1. Concluir testes automatizados de parser, estados UDS, timeouts e restauração de sessão/endereço.
+2. Compilar o código Android nativo sem empacotar APK.
+3. Validar comunicação somente leitura no veículo, começando por PCM e depois TCM.
+4. Registrar respostas brutas, condições do teste e identificadores de módulos antes de habilitar qualquer parâmetro específico.
