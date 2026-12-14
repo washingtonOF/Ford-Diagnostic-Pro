@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -31,3 +36,51 @@ jobs:
         run: flutter analyze --no-fatal-infos
       - name: Tests
         run: flutter test
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.5.0
+      - name: Compile Android Kotlin (no APK)
+        shell: bash
+        run: |
+          FLUTTER_BIN="$(readlink -f "$(command -v flutter)")"
+          FLUTTER_SDK="$(dirname "$(dirname "$FLUTTER_BIN")")"
+          ANDROID_SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$ANDROID_SDK" ]; then
+            echo "Android SDK path not found" >&2
+            exit 1
+          fi
+          printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$FLUTTER_SDK" "$ANDROID_SDK" > android/local.properties
+          SDKMANAGER="$(find "$ANDROID_SDK/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Android sdkmanager not found" >&2
+            exit 1
+          fi
+          # sdkmanager pode encerrar a leitura antes de "yes"; com pipefail,
+          # isso gera Broken pipe mesmo quando o próprio sdkmanager concluiu.
+          run_sdkmanager() {
+            set +e
+            yes | "$SDKMANAGER" "$@"
+            sdkmanager_status=${PIPESTATUS[1]}
+            set -e
+            return "$sdkmanager_status"
+          }
+          run_sdkmanager --sdk_root="$ANDROID_SDK" --licenses >/dev/null
+
+          NDK_PACKAGE="ndk;28.2.13676358"
+          NDK_DIR="$ANDROID_SDK/ndk/28.2.13676358"
+          installed=false
+          for attempt in 1 2 3; do
+            echo "Installing $NDK_PACKAGE (attempt $attempt/3)"
+            if run_sdkmanager --sdk_root="$ANDROID_SDK" --install "$NDK_PACKAGE"; then
+              installed=true
+              break
+            fi
+            echo "NDK installation attempt $attempt failed; clearing incomplete download before retry." >&2
+            rm -rf "$NDK_DIR" "$ANDROID_SDK/temp"
+            sleep 10
+          done
+          if [ "$installed" != true ]; then
+            echo "Could not install $NDK_PACKAGE after 3 attempts" >&2
+            exit 1
+          fi
+          gradle -p android :app:compileDebugKotlin --no-daemon

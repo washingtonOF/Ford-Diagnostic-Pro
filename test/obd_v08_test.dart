@@ -4,9 +4,48 @@ import 'package:ford_diagnostic_pro/ford_uds.dart';
 import 'package:ford_diagnostic_pro/incrementos.dart';
 
 void main() {
+  test('Catalogo DPS6 identifica sensores, embreagens e tambores', () {
+    expect(descriptionForDtc('P0715'), contains('I1SS'));
+    expect(descriptionForDtc('P0716'), contains('I1SS'));
+    expect(descriptionForDtc('P0717'), contains('I1SS'));
+    expect(descriptionForDtc('P2765'), contains('I2SS'));
+    expect(descriptionForDtc('P2766'), contains('I2SS'));
+    expect(descriptionForDtc('P2767'), contains('I2SS'));
+    expect(descriptionForDtc('P0720'), contains('OSS'));
+    expect(descriptionForDtc('P0805'), contains('ATIC'));
+    expect(descriptionForDtc('P087A'), contains('ATIC'));
+    expect(descriptionForDtc('P2831'), contains('tambor'));
+    expect(descriptionForDtc('P2836'), contains('tambor'));
+    expect(descriptionForDtc('P072B'), contains('ré'));
+    expect(descriptionForDtc('P072C'), contains('1ª marcha'));
+    expect(descriptionForDtc('P072D'), contains('2ª marcha'));
+    expect(descriptionForDtc('P072E'), contains('3ª marcha'));
+    expect(descriptionForDtc('P072F'), contains('4ª marcha'));
+    expect(descriptionForDtc('P073A'), contains('5ª marcha'));
+    expect(descriptionForDtc('P073B'), contains('6ª marcha'));
+    expect(descriptionForDtc('P2801'), contains('B'));
+    expect(descriptionForDtc('P2801'), contains('frequência fora da faixa'));
+    expect(descriptionForDtc('P0706'), contains('frequência fora da faixa'));
+    expect(descriptionForDtc('P2802'), contains('circuito baixo'));
+    expect(descriptionForDtc('P2803'), contains('circuito alto'));
+    expect(descriptionForDtc('P2805'), contains('A/B'));
+    expect(descriptionForDtc('P07A2'), contains('stuck off'));
+    expect(descriptionForDtc('P07A3'), contains('stuck on'));
+    expect(descriptionForDtc('P06A6'), contains('I1SS'));
+    expect(descriptionForDtc('P06A7'), contains('I2SS'));
+    expect(descriptionForDtc('P06A8'), contains('OSS'));
+    expect(descriptionForDtc('P2872'), contains('A presa engatada'));
+    expect(descriptionForDtc('P287A'), contains('B presa engatada'));
+    expect(descriptionForDtc('P286F'), contains('embreagem A'));
+    expect(descriptionForDtc('P2877'), contains('embreagem B'));
+    expect(descriptionForDtc('P287B'), contains('não aprendida'));
+    expect(descriptionForDtc('U0100'), contains('ECM/PCM'));
+    expect(descriptionForDtc('P0741'), contains('não cadastrada'));
+  });
   test('DTC confirmado', () {
     final codes = parseDtcResponse('43 08 05 28 72 00 00', '03');
     expect(codes.map((c) => c.code), containsAll(['P0805', 'P2872']));
+    expect(descriptionForDtc('P2872'), contains('A presa engatada'));
     expect(codes.first.status, 'Confirmado');
   });
   test('DTC com header CAN e frame curto', () {
@@ -95,9 +134,30 @@ void main() {
     expect(udsModuleResponded('59 02 FF'), isTrue);
     expect(udsModuleResponded('7F 19 11'), isTrue);
     expect(udsModuleResponded('7F 22 11'), isFalse);
-    expect(udsModuleResponded('00 59 02 FF'), isFalse);
-    final tail = parseUdsDtcResponse('59 02 FF 28 72 00', 'TCM');
-    expect(tail.single.code, 'P2872');
+    expect(udsModuleResponded('00 59 02 FF'), isTrue);
+    expect(udsModuleResponded('77 7F 19 11'), isTrue);
+    expect(udsHasPositiveDtcResponse('77 59 02 FF'), isTrue);
+    expect(udsIsValidDtcResponse('59 02 FF'), isTrue);
+    expect(udsIsValidDtcResponse('59 02 FF 28 72 00 09'), isTrue);
+    expect(udsIsValidDtcResponse('59 02 FF 28 72 00'), isFalse);
+    expect(udsIsValidDtcResponse('77 59 02 FF'), isTrue);
+    expect(udsNegativeResponseNrc('7F 19 11'), '11');
+    expect(udsNegativeResponseNrc('77 7F 19 31'), '31');
+    expect(udsNegativeResponseNrc('59 02 FF'), isNull);
+  });
+  test('UDS aceita somente registros completos DTC de quatro bytes', () {
+    final dtcs = parseUdsDtcResponse('59 02 FF 28 72 00 09 08 05 00 01', 'TCM');
+    expect(dtcs.map((d) => d.code), ['P2872', 'P0805']);
+    expect(dtcs.map((d) => d.statusByte), [0x09, 0x01]);
+    expect(parseUdsDtcResponse('59 02 FF 00 00 00 09 28 72 00 09', 'TCM').map((d) => d.code), ['P2872']);
+  });
+  test('UDS rejeita cauda truncada sem publicar DTC parcial', () {
+    expect(parseUdsDtcResponse('59 02 FF 28 72 00', 'TCM'), isEmpty);
+    expect(parseUdsDtcResponse('59 02 FF 28 72 00 09 08 05', 'TCM'), isEmpty);
+  });
+  test('UDS ignora bytes anteriores a assinatura positiva', () {
+    final dtcs = parseUdsDtcResponse('77 59 02 FF 28 72 00 09', 'TCM');
+    expect(dtcs.single.code, 'P2872');
   });
   test('Marcha estimada DPS6', () {
     expect(estimateGear(3000, 116), 6);

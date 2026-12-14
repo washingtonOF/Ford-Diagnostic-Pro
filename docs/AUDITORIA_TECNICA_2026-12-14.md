@@ -36,7 +36,7 @@ A varredura podia continuar mesmo apos sequencias longas de ausencia de resposta
 ### 4. Restauracao do filtro de recepcao ELM327
 As rotinas de consulta por modulo executam `AT CRA` para filtrar a resposta do modulo selecionado e depois chamam `AT AR` para voltar a recepcao adaptativa. O comando `AT AR` nao estava na allowlist nativa, portanto a restauracao era recusada silenciosamente.
 
-**Correcao aplicada nesta branch:** `AT AR` foi liberado como comando exato na allowlist. Nenhum comando UDS de escrita foi liberado.
+**Correção aplicada nesta branch:** `AT AR` foi liberado como comando exato. A allowlist nativa foi posteriormente restringida aos comandos AT realmente usados pelo app. O único serviço UDS de escrita permitido é `14FFFFFF`, necessário ao botão de limpeza forçada e protegido pelo fluxo explícito de confirmação, verificação de velocidade/RPM, consulta prévia `19 02`, aceitação apenas de resposta `54` e verificação posterior. Nenhum outro serviço UDS de escrita foi liberado.
 
 ### 5. Respostas ISO-TP indexadas incompletas
 O parser aceitava sequencias indexadas com lacunas ou comprimento anunciado maior que os bytes recebidos, devolvendo fragmentos como se fossem uma resposta completa.
@@ -47,7 +47,7 @@ O parser aceitava sequencias indexadas com lacunas ou comprimento anunciado maio
 ### 6. Interpretação do status byte dos DTCs UDS
 O status byte UDS possui bits distintos para falha detectada no último teste (bit 0), falha detectada no ciclo de operação atual (bit 1) e DTC confirmado (bit 3). Tratar o bit 0 isoladamente como "ativa agora" era impreciso.
 
-**Correção aplicada nesta branch:** a tela passa a distinguir falha detectada no último teste, falha neste ciclo e confirmação. A leitura de registros exige o formato completo DTC(3 bytes) + status(1 byte), rejeitando registros truncados. A detecção de resposta do módulo agora reconhece apenas resposta positiva `59 02` ou negativa referente ao serviço `19` (`7F 19 NRC`), sem aceitar qualquer byte `7F` em outra posição.
+**Correção aplicada nesta branch:** a tela distingue falha detectada no último teste, falha neste ciclo e confirmação. O parser aceita somente registros completos com DTC de três bytes e status de um byte; se houver cauda incompleta, rejeita a resposta inteira para não publicar DTC parcial. A detecção de resposta procura a assinatura positiva `59 02` ou a negativa referente ao serviço `19` (`7F 19 NRC`), inclusive quando há bytes de prefixo antes da assinatura. A interface agora diferencia resposta negativa (NRC) de uma leitura positiva sem DTCs, evitando exibir uma recusa como “nenhuma falha armazenada”. Foram acrescentados testes para registros completos, múltiplos registros, DTC zero, prefixos, NRCs e respostas truncadas. A validação com captura bruta no veículo continua pendente.
 
 ## Tamanho do APK
 O tamanho elevado e explicado em parte pelo pacote debug e pela inclusao simultanea de tres arquiteturas. O arquivo `kernel_blob.bin` e as bibliotecas nativas representam a maior parte do tamanho descompactado. A proxima avaliacao deve comparar build release e APKs separados por ABI, sem gerar distribuicao ate os testes passarem.

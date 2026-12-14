@@ -184,6 +184,7 @@ class _DashboardState extends State<Dashboard> {
   v08.ReadinessInfo? readiness;
   final Map<String, String> freezeFrame = {};
   final Map<String, List<uds.ModuleDtc>> moduleDtcs = {};
+  final Map<String, String> moduleReadErrors = {};
   final Set<String> modulesResponded = {};
   bool readingModules = false;
   String moduleProgress = '';
@@ -554,9 +555,9 @@ class _DashboardState extends State<Dashboard> {
     for (final module in activeModules) {
       final ok = modulesResponded.contains(module.id);
       final faults = moduleDtcs[module.id]?.length ?? 0;
+      final readError = moduleReadErrors[module.id];
       lines.add('${module.id} ${module.name}: '
-          '${ok ? 'respondeu' : 'sem resposta'}'
-          '${ok ? ', $faults falha(s)' : ''}');
+          '${!ok ? 'sem resposta' : readError != null ? 'respondeu, mas $readError' : 'respondeu, $faults falha(s)'}');
     }
     if (mounted) setState(() {
       selfTestReport = lines.join('\n');
@@ -696,6 +697,7 @@ class _DashboardState extends State<Dashboard> {
     try {
       await pausePolling();
       final found = <String, List<uds.ModuleDtc>>{};
+      final readErrors = <String, String>{};
       final responded = <String>{};
       for (final module in activeModules) {
         if (mounted) {
@@ -710,9 +712,18 @@ class _DashboardState extends State<Dashboard> {
             // Alguns modulos (ABS, direcao, airbag) acordam na segunda chamada.
             raw = await obd.command('1902FF');
           }
-          if (uds.udsModuleResponded(raw)) {
+          final nrc = uds.udsNegativeResponseNrc(raw);
+          if (nrc != null) {
+            responded.add(module.id);
+            readErrors[module.id] = 'servico UDS 19 recusado pela ECU (NRC 0x$nrc)';
+          } else if (uds.udsIsValidDtcResponse(raw)) {
             responded.add(module.id);
             found[module.id] = uds.parseUdsDtcResponse(raw, module.id);
+          } else if (uds.udsHasPositiveDtcResponse(raw)) {
+            // A ECU positiva, mas a resposta 59 02 esta incompleta:
+            // nao publicar lista vazia como se significasse zero DTCs.
+            responded.add(module.id);
+            readErrors[module.id] = 'resposta UDS 59 02 incompleta ou malformada';
           }
           await record('Modulo ${module.id} UDS 19 | bruto: ${raw.trim()}');
         } catch (e) {
@@ -724,6 +735,7 @@ class _DashboardState extends State<Dashboard> {
       if (!mounted) return;
       setState(() {
         moduleDtcs..clear()..addAll(found);
+        moduleReadErrors..clear()..addAll(readErrors);
         modulesResponded..clear()..addAll(responded);
         status = 'Modulos consultados: ${responded.length} responderam';
       });
@@ -936,6 +948,7 @@ class _DashboardState extends State<Dashboard> {
     final skipped = <String>[];
     final verification = <String, List<uds.ModuleDtc>>{};
     final responded = <String>{};
+    var restorationFailed = false;
     try {
       await pausePolling();
       // Trava de seguranca: so limpa com carro parado e motor desligado,
@@ -953,7 +966,7 @@ class _DashboardState extends State<Dashboard> {
         throw StateError('Limpeza bloqueada: motor desligado nao confirmado pelo RPM.');
       }
       for (final module in activeModules) {
-        if (!mounted) break;
+        if (!mounted || restorationFailed) break;
         setState(() => moduleProgress =
             'Verificando ' + module.id + ' antes da limpeza...');
         var configured = false;
@@ -962,16 +975,9 @@ class _DashboardState extends State<Dashboard> {
           configured = true;
           await obd.enterExtendedSession();
           final before = await obd.command('1902FF');
-          final beforeBytes = v08.elmPayloadBytes(before);
           await record('Limpeza ' + module.id + ' - DTCs antes | ' + before.trim());
 
-          var positive = false;
-          for (var i = 0; i + 1 < beforeBytes.length; i++) {
-            if (beforeBytes[i] == 0x59 && beforeBytes[i + 1] == 0x02) {
-              positive = true;
-              break;
-            }
-          }
+          final positive = uds.udsIsValidDtcResponse(before);
           if (!positive) {
             skipped.add(module.id);
             await record('Limpeza ' + module.id + ': ignorado; sem resposta positiva 59 02.');
@@ -991,12 +997,11 @@ class _DashboardState extends State<Dashboard> {
 
           final after = await obd.command('1902FF');
           await record('Limpeza ' + module.id + ' - verificacao | ' + after.trim());
-          final afterBytes = v08.elmPayloadBytes(after);
-          if (afterBytes.length >= 2 &&
-              afterBytes[0] == 0x59 &&
-              afterBytes[1] == 0x02) {
+          if (uds.udsIsValidDtcResponse(after)) {
             verification[module.id] =
                 uds.parseUdsDtcResponse(after, module.id);
+          } else {
+            await record('Limpeza ' + module.id + ': verificacao pos-limpeza inconclusiva; resposta 59 02 ausente ou incompleta.');
           }
         } catch (e) {
           rejected.add(module.id + ' (erro: ' + e.toString() + ')');
@@ -1006,13 +1011,15 @@ class _DashboardState extends State<Dashboard> {
             try {
               await obd.restoreDefaultSession();
             } catch (e) {
-              await record('Limpeza ' + module.id + ': falha ao restaurar sessao padrao: ' + e.toString());
+              restorationFailed = true;
+              await record('Limpeza ' + module.id + ': falha ao restaurar sessao padrao; sequencia interrompida: ' + e.toString());
             }
           }
           try {
             await obd.restoreCanAddressing();
           } catch (e) {
-            await record('Limpeza ' + module.id + ': falha ao restaurar enderecamento: ' + e.toString());
+            restorationFailed = true;
+            await record('Limpeza ' + module.id + ': falha ao restaurar enderecamento; sequencia interrompida: ' + e.toString());
           }
         }
       }
@@ -1029,7 +1036,8 @@ class _DashboardState extends State<Dashboard> {
         status = 'Limpeza ' + networkName + ': ' + accepted.length.toString() +
             ' modulo(s) confirmaram o comando; ' + rejected.length.toString() +
             ' recusaram/falharam; ' + skipped.length.toString() +
-            ' sem suporte/resposta UDS.';
+            ' sem suporte/resposta UDS.' +
+            (restorationFailed ? ' Sequencia interrompida por falha ao restaurar a comunicacao CAN.' : '');
       });
       final reportText = [
         'Limpeza completa na rede ' + networkName,
@@ -1040,6 +1048,7 @@ class _DashboardState extends State<Dashboard> {
         for (final entry in verification.entries)
           entry.key + ': ' + (entry.value.isEmpty ? 'nenhum DTC listado' : entry.value.map((d) => d.code).join(', ')),
         'Modulos sem verificacao pos-limpeza: ' + accepted.where((id) => !verification.containsKey(id)).join(', '),
+        'Restauracao de comunicacao: ' + (restorationFailed ? 'falhou durante a sequencia; houve tentativa adicional no encerramento, mas o resultado nao foi confirmado.' : 'sem falhas detectadas durante a sequencia.'),
       ].join('\n');
       await record(reportText);
       if (mounted) {
@@ -2526,6 +2535,8 @@ class _DashboardState extends State<Dashboard> {
             style: const TextStyle(fontWeight: FontWeight.bold)),
           if (!modulesResponded.contains(module.id))
             const Text('Sem resposta do módulo.')
+          else if (moduleReadErrors.containsKey(module.id))
+            Text('ECU respondeu, mas ${moduleReadErrors[module.id]}.')
           else if ((moduleDtcs[module.id] ?? []).isEmpty)
             const Text('Nenhuma falha armazenada.')
           else
