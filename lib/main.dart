@@ -184,6 +184,7 @@ class _DashboardState extends State<Dashboard> {
   v08.ReadinessInfo? readiness;
   final Map<String, String> freezeFrame = {};
   final Map<String, List<uds.ModuleDtc>> moduleDtcs = {};
+  final Map<String, String> moduleReadErrors = {};
   final Set<String> modulesResponded = {};
   bool readingModules = false;
   String moduleProgress = '';
@@ -554,9 +555,9 @@ class _DashboardState extends State<Dashboard> {
     for (final module in activeModules) {
       final ok = modulesResponded.contains(module.id);
       final faults = moduleDtcs[module.id]?.length ?? 0;
+      final readError = moduleReadErrors[module.id];
       lines.add('${module.id} ${module.name}: '
-          '${ok ? 'respondeu' : 'sem resposta'}'
-          '${ok ? ', $faults falha(s)' : ''}');
+          '${!ok ? 'sem resposta' : readError != null ? 'respondeu, mas $readError' : 'respondeu, $faults falha(s)'}');
     }
     if (mounted) setState(() {
       selfTestReport = lines.join('\n');
@@ -696,6 +697,7 @@ class _DashboardState extends State<Dashboard> {
     try {
       await pausePolling();
       final found = <String, List<uds.ModuleDtc>>{};
+      final readErrors = <String, String>{};
       final responded = <String>{};
       for (final module in activeModules) {
         if (mounted) {
@@ -710,7 +712,11 @@ class _DashboardState extends State<Dashboard> {
             // Alguns modulos (ABS, direcao, airbag) acordam na segunda chamada.
             raw = await obd.command('1902FF');
           }
-          if (uds.udsModuleResponded(raw)) {
+          final nrc = uds.udsNegativeResponseNrc(raw);
+          if (nrc != null) {
+            responded.add(module.id);
+            readErrors[module.id] = 'servico UDS 19 recusado pela ECU (NRC 0x$nrc)';
+          } else if (uds.udsHasPositiveDtcResponse(raw)) {
             responded.add(module.id);
             found[module.id] = uds.parseUdsDtcResponse(raw, module.id);
           }
@@ -724,6 +730,7 @@ class _DashboardState extends State<Dashboard> {
       if (!mounted) return;
       setState(() {
         moduleDtcs..clear()..addAll(found);
+        moduleReadErrors..clear()..addAll(readErrors);
         modulesResponded..clear()..addAll(responded);
         status = 'Modulos consultados: ${responded.length} responderam';
       });
@@ -2526,6 +2533,8 @@ class _DashboardState extends State<Dashboard> {
             style: const TextStyle(fontWeight: FontWeight.bold)),
           if (!modulesResponded.contains(module.id))
             const Text('Sem resposta do módulo.')
+          else if (moduleReadErrors.containsKey(module.id))
+            Text('ECU respondeu, mas ${moduleReadErrors[module.id]}.')
           else if ((moduleDtcs[module.id] ?? []).isEmpty)
             const Text('Nenhuma falha armazenada.')
           else
