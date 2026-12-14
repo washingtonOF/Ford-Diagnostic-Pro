@@ -25,6 +25,47 @@ class ObdService {
   Future<String> command(String cmd) async =>
       (await _channel.invokeMethod<String>('command', {'command': cmd})
           .timeout(const Duration(seconds: 12))) ?? '';
+  Future<String> enterExtendedSession() async {
+    final raw = await command('1003');
+    final bytes = v08.elmPayloadBytes(raw);
+    if (bytes.length < 2 || bytes[0] != 0x50 || bytes[1] != 0x03) {
+      throw StateError('Modulo nao confirmou sessao estendida: ${raw.trim()}');
+    }
+    return raw;
+  }
+
+  Future<String> restoreDefaultSession() async {
+    final raw = await command('1001');
+    final bytes = v08.elmPayloadBytes(raw);
+    if (bytes.length < 2 || bytes[0] != 0x50 || bytes[1] != 0x01) {
+      throw StateError('Modulo nao confirmou sessao padrao: ${raw.trim()}');
+    }
+    return raw;
+  }
+
+  /// Configura enderecamento fisico e filtro de resposta para um modulo.
+  /// Nao continua se o ELM327 nao confirmar os dois comandos AT.
+  Future<void> configureCanTarget(String txId, String rxId) async {
+    for (final cmd in ['AT SH $txId', 'AT CRA $rxId']) {
+      final response = (await command(cmd)).trim().toUpperCase();
+      if (!response.contains('OK') || response.contains('ERROR') ||
+          response.contains('?')) {
+        throw StateError('ELM327 nao confirmou $cmd: $response');
+      }
+    }
+  }
+
+  /// Retorna ao filtro automatico e ao endereco funcional OBD-II.
+  Future<void> restoreCanAddressing() async {
+    for (final cmd in ['AT AR', 'AT SH 7DF']) {
+      final response = (await command(cmd)).trim().toUpperCase();
+      if (!response.contains('OK') || response.contains('ERROR') ||
+          response.contains('?')) {
+        throw StateError('ELM327 nao confirmou $cmd: $response');
+      }
+    }
+  }
+
   Future<void> initialize() async {
     for (final cmd in ['ATZ', 'ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATSP0']) {
       final response = (await command(cmd)).toUpperCase();
@@ -383,26 +424,48 @@ class _DashboardState extends State<Dashboard> {
       // Identifica o adaptador pela rede que responde: HS-CAN e o ELM327
       // comum ou a chave em HS; MS-CAN so responde com chave HS/MS em MS.
       Future<bool> probeNet(uds.FordModuleTarget m) async {
-        await obd.command('AT SH ${m.txId}');
-        await obd.command('AT CRA ${m.rxId}');
-        return uds.udsModuleResponded(await obd.command('1902FF'));
+        // Falha ao configurar AT SH/CRA e problema do adaptador: nao
+        // classificar como ECU ausente nem continuar para outra rede.
+        try {
+          await obd.configureCanTarget(m.txId, m.rxId);
+        } catch (e) {
+          try { await obd.restoreCanAddressing(); } catch (_) {}
+          rethrow;
+        }
+        try {
+          await obd.enterExtendedSession();
+          final raw = await obd.command('1902FF');
+          await record('Sonda ${m.id} | bruto: ${raw.trim()}');
+          return uds.udsModuleResponded(raw);
+        } catch (e) {
+          await record('Sonda ${m.id}: ECU sem resposta valida: $e');
+          return false;
+        } finally {
+          try { await obd.restoreDefaultSession(); } catch (_) {}
+          try { await obd.restoreCanAddressing(); } catch (_) {}
+        }
       }
-      final hsOk = await probeNet(uds.hsCanModules.first);
-      final msOk = hsOk ? false : await probeNet(uds.msCanModules.first);
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      // Uma ECU sem resposta nao deve descartar a rede inteira.
+      String? hsModule;
+      for (final module in [uds.hsCanModules[0], uds.hsCanModules[1]]) {
+        if (await probeNet(module)) { hsModule = module.id; break; }
+      }
+      String? msModule;
+      if (hsModule == null) {
+        for (final module in [uds.msCanModules[0], uds.msCanModules[1]]) {
+          if (await probeNet(module)) { msModule = module.id; break; }
+        }
+      }
       if (mounted) {
         setState(() {
-          if (hsOk) {
+          if (hsModule != null) {
             canNetwork = 'HS';
-            didModuleId = 'PCM';
+            didModuleId = hsModule;
             adapterKind = 'ELM327 comum ou chave em HS-CAN';
             status = 'Conectado: rede HS-CAN (motor e cambio)';
-          } else if (msOk) {
+          } else if (msModule != null) {
             canNetwork = 'MS';
-            didModuleId = 'BCM';
+            didModuleId = msModule;
             adapterKind = 'Adaptador com chave HS/MS em MS-CAN';
             status = 'Conectado: rede MS-CAN (painel e carroceria)';
           } else {
@@ -508,7 +571,7 @@ class _DashboardState extends State<Dashboard> {
     try {
       final raw = await obd.command('0902');
       // VIN pode chegar fragmentado em quadros ISO-TP: remontar e decodificar.
-      vin = v08.decodeVin(raw) ?? raw.trim();
+      vin = v08.decodeVin(raw) ?? 'VIN indisponível (resposta inválida ou incompleta)';
       await record('Identificação veículo (VIN modo 09): $vin');
     } catch (e) { report(e); }
     finally { if (mounted) setState(() => busy = false); }
@@ -639,19 +702,24 @@ class _DashboardState extends State<Dashboard> {
           setState(() => moduleProgress =
               'Consultando ${module.id} (${module.name})...');
         }
-        await obd.command('AT SH ${module.txId}');
-        await obd.command('AT CRA ${module.rxId}');
-        await obd.command('1003');
-        var raw = await obd.command('1902FF');
-        if (!uds.udsModuleResponded(raw)) {
-          // Alguns modulos (ABS, direcao, airbag) acordam na segunda chamada.
-          raw = await obd.command('1902FF');
+        try {
+          await obd.configureCanTarget(module.txId, module.rxId);
+          await obd.enterExtendedSession();
+          var raw = await obd.command('1902FF');
+          if (!uds.udsModuleResponded(raw)) {
+            // Alguns modulos (ABS, direcao, airbag) acordam na segunda chamada.
+            raw = await obd.command('1902FF');
+          }
+          if (uds.udsModuleResponded(raw)) {
+            responded.add(module.id);
+            found[module.id] = uds.parseUdsDtcResponse(raw, module.id);
+          }
+          await record('Modulo ${module.id} UDS 19 | bruto: ${raw.trim()}');
+        } catch (e) {
+          await record('Modulo ${module.id}: consulta UDS nao concluida: $e');
+        } finally {
+          try { await obd.restoreDefaultSession(); } catch (_) {}
         }
-        if (uds.udsModuleResponded(raw)) {
-          responded.add(module.id);
-          found[module.id] = uds.parseUdsDtcResponse(raw, module.id);
-        }
-        await record('Modulo ${module.id} UDS 19 | bruto: ${raw.trim()}');
       }
       if (!mounted) return;
       setState(() {
@@ -661,11 +729,9 @@ class _DashboardState extends State<Dashboard> {
       });
     } catch (e) { report(e); }
     finally {
-      // Restaura enderecamento funcional generico (7DF) e filtro automatico.
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      // Restaura a sessao da ECU antes de voltar ao enderecamento generico.
+      try { await obd.restoreDefaultSession(); } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) {
         setState(() { busy = false; readingModules = false; moduleProgress = ''; });
       }
@@ -690,10 +756,9 @@ class _DashboardState extends State<Dashboard> {
     setState(() => busy = true);
     try {
       await pausePolling();
-      await obd.command('AT SH ${module.txId}');
-      await obd.command('AT CRA ${module.rxId}');
+      await obd.configureCanTarget(module.txId, module.rxId);
       // Sessao estendida UDS: muitos dados Ford so respondem nela.
-      final session = await obd.command('1003');
+      final session = await obd.enterExtendedSession();
       final raw = await obd.command('22$did');
       final bytes = v08.elmPayloadBytes(raw);
       final hex = bytes
@@ -706,10 +771,8 @@ class _DashboardState extends State<Dashboard> {
       await record('DID ${module.id} $did | sessao: ${session.trim()} | bruto: ${raw.trim()}');
     } catch (e) { report(e); }
     finally {
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      try { await obd.restoreDefaultSession(); } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) setState(() => busy = false);
       resumePolling();
     }
@@ -724,34 +787,63 @@ class _DashboardState extends State<Dashboard> {
     try {
       await pausePolling();
       Future<bool> probe(uds.FordModuleTarget m) async {
-        await obd.command('AT SH ${m.txId}');
-        await obd.command('AT CRA ${m.rxId}');
-        final raw = await obd.command('1902FF');
-        await record('Sonda rede ${m.id} | bruto: ${raw.trim()}');
-        return uds.udsModuleResponded(raw);
+        // Erro de AT SH/CRA e falha de configuracao do adaptador;
+        // deve abortar a deteccao, nao parecer ausencia de uma rede.
+        try {
+          await obd.configureCanTarget(m.txId, m.rxId);
+        } catch (_) {
+          try { await obd.restoreCanAddressing(); } catch (_) {}
+          rethrow;
+        }
+        try {
+          await obd.enterExtendedSession();
+          final raw = await obd.command('1902FF');
+          await record('Sonda rede ${m.id} | bruto: ${raw.trim()}');
+          return uds.udsModuleResponded(raw);
+        } catch (e) {
+          await record('Sonda rede ${m.id}: ECU sem resposta valida: $e');
+          return false;
+        } finally {
+          try { await obd.restoreDefaultSession(); } catch (_) {}
+          try { await obd.restoreCanAddressing(); } catch (_) {}
+        }
       }
-      final hs = await probe(uds.hsCanModules.first);
-      final ms = hs ? false : await probe(uds.msCanModules.first);
+
+      String? hsModule;
+      for (final module in [uds.hsCanModules[0], uds.hsCanModules[1]]) {
+        if (await probe(module)) {
+          hsModule = module.id;
+          break;
+        }
+      }
+      String? msModule;
+      if (hsModule == null) {
+        for (final module in [uds.msCanModules[0], uds.msCanModules[1]]) {
+          if (await probe(module)) {
+            msModule = module.id;
+            break;
+          }
+        }
+      }
       if (!mounted) return;
       setState(() {
-        if (hs) {
+        if (hsModule != null) {
           canNetwork = 'HS';
-          didModuleId = 'PCM';
-          status = 'Rede HS-CAN detectada (motor e cambio)';
-        } else if (ms) {
+          didModuleId = hsModule;
+          status = 'Rede HS-CAN detectada (modulo ${hsModule})';
+        } else if (msModule != null) {
           canNetwork = 'MS';
-          didModuleId = 'BCM';
-          status = 'Rede MS-CAN detectada (painel e carroceria)';
+          didModuleId = msModule;
+          status = 'Rede MS-CAN detectada (modulo ${msModule})';
         } else {
-          status = 'Nenhuma rede respondeu. Confira ignicao e adaptador.';
+          status = 'Nenhum modulo candidato respondeu. Confira ignicao, chave HS/MS e adaptador.';
         }
       });
-    } catch (e) { report(e); }
-    finally {
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+    } catch (e) {
+      report(e);
+    } finally {
+      try { await obd.restoreDefaultSession(); } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) setState(() => busy = false);
       resumePolling();
     }
@@ -766,21 +858,26 @@ class _DashboardState extends State<Dashboard> {
       await pausePolling();
       const dids = {'F188': 'Estrategia', 'F10A': 'Calibracao', 'F18C': 'Serie'};
       for (final module in activeModules) {
-        await obd.command('AT SH ${module.txId}');
-        await obd.command('AT CRA ${module.rxId}');
-        await obd.command('1003');
-        for (final entry in dids.entries) {
-          final raw = await obd.command('22${entry.key}');
-          final bytes = v08.elmPayloadBytes(raw);
-          final text = bytes.length > 3
-              ? String.fromCharCodes(
-                  bytes.sublist(3).where((b) => b >= 32 && b < 127)).trim()
-              : '';
-          await record('Info ${module.id} ${entry.key} | bruto: ${raw.trim()}');
-          if (text.isNotEmpty && mounted) {
-            setState(() =>
-                moduleInfo['${module.id} ${entry.value}'] = text);
+        try {
+          await obd.configureCanTarget(module.txId, module.rxId);
+          await obd.enterExtendedSession();
+          for (final entry in dids.entries) {
+            final raw = await obd.command('22${entry.key}');
+            final bytes = v08.elmPayloadBytes(raw);
+            final text = bytes.length > 3
+                ? String.fromCharCodes(
+                    bytes.sublist(3).where((b) => b >= 32 && b < 127)).trim()
+                : '';
+            await record('Info ${module.id} ${entry.key} | bruto: ${raw.trim()}');
+            if (text.isNotEmpty && mounted) {
+              setState(() =>
+                  moduleInfo['${module.id} ${entry.value}'] = text);
+            }
           }
+        } catch (e) {
+          await record('Info ${module.id}: consulta nao concluida: $e');
+        } finally {
+          try { await obd.restoreDefaultSession(); } catch (_) {}
         }
       }
       if (mounted) {
@@ -790,24 +887,59 @@ class _DashboardState extends State<Dashboard> {
       }
     } catch (e) { report(e); }
     finally {
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      try { await obd.restoreDefaultSession(); } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) setState(() => busy = false);
       resumePolling();
     }
   }
 
-  /// Apaga as falhas armazenadas no PCM e no TCM via UDS (servico 14),
-  /// com sessao estendida. Nao apaga codigo permanente de emissoes: ele
-  /// so sai apos o carro rodar e os monitores confirmarem a correcao.
-  /// Exige carro parado e motor desligado, com confirmacao do usuario.
+  /// Limpeza UDS abrangente na rede fisicamente selecionada.
+  /// So envia 14FFFFFF a ECUs que responderem positivamente a 19 02.
+  /// O comando so e considerado aceito com a resposta positiva 54.
   Future<void> clearModuleDtcs() async {
-    if (!connected || busy || discovering) return;
-    setState(() => busy = true);
+    if (!connected || busy || discovering || !mounted) return;
+    final networkName = canNetwork == 'MS' ? 'MS-CAN' : 'HS-CAN';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Limpeza completa dos módulos'),
+        content: Text(
+          'A rotina tentara apagar todos os grupos de DTC (14 FFFFFF) '
+          'em cada modulo que responder ao diagnostico UDS na rede ' + networkName + '.\n\n'
+          'Isso pode apagar codigos e informacoes uteis para diagnostico. '
+          'Falhas causadas por defeito ativo podem voltar imediatamente. '
+          'A chave HS/MS do adaptador precisa estar na posicao ' + networkName + '.\n\n'
+          'Deseja continuar?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Forçar limpeza'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      busy = true;
+      readingModules = true;
+      moduleProgress = 'Preparando limpeza completa em ' + networkName + '...';
+    });
+    final accepted = <String>[];
+    final rejected = <String>[];
+    final skipped = <String>[];
+    final verification = <String, List<uds.ModuleDtc>>{};
+    final responded = <String>{};
     try {
       await pausePolling();
+      // Trava de seguranca: so limpa com carro parado e motor desligado,
+      // confirmados por leitura nova de velocidade e RPM.
       final rawSpeed = await obd.command('010D');
       final speedData = obdData(rawSpeed, '41', '0D');
       if (speedData == null || byteAt(speedData, 0) != 0) {
@@ -820,55 +952,123 @@ class _DashboardState extends State<Dashboard> {
       if (rpmA == null || rpmB == null || rpmA * 256 + rpmB != 0) {
         throw StateError('Limpeza bloqueada: motor desligado nao confirmado pelo RPM.');
       }
-      if (!mounted) return;
-      final approved = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('ATENCAO: apagar falhas dos modulos?'),
-          content: const Text('Envia o comando UDS 14 para PCM e TCM, com o carro '
-            'parado, ignicao ligada e motor desligado. Apaga falhas confirmadas e '
-            'pendentes e a luz do painel, se a falha nao estiver ativa. Codigo '
-            'permanente so sai depois que o carro rodar sem a falha voltar. '
-            'Nao corrige o defeito. Confirmar?'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Cancelar')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Apagar falhas')),
-          ],
-        ),
-      );
-      if (approved != true) return;
-      final results = <String>[];
       for (final module in activeModules) {
-        await obd.command('AT SH ${module.txId}');
-        await obd.command('AT CRA ${module.rxId}');
-        final session = await obd.command('1003');
-        final raw = await obd.command('14FFFFFF');
-        await record('Limpeza ${module.id} UDS 14 | sessao: ${session.trim()} '
-            '| bruto: ${raw.trim()}');
-        final ok = raw.toUpperCase().contains('54');
-        results.add('${module.id}: ${ok ? 'apagado' : 'sem confirmacao (${raw.trim()})'}');
-        // Rele as falhas do modulo para confirmar o resultado na tela.
-        final check = await obd.command('1902FF');
-        await record('Modulo ${module.id} UDS 19 pos-limpeza | bruto: ${check.trim()}');
-        if (uds.udsModuleResponded(check) && mounted) {
-          setState(() {
-            modulesResponded.add(module.id);
-            moduleDtcs[module.id] =
-                uds.parseUdsDtcResponse(check, module.id);
-          });
+        if (!mounted) break;
+        setState(() => moduleProgress =
+            'Verificando ' + module.id + ' antes da limpeza...');
+        var configured = false;
+        try {
+          await obd.configureCanTarget(module.txId, module.rxId);
+          configured = true;
+          await obd.enterExtendedSession();
+          final before = await obd.command('1902FF');
+          final beforeBytes = v08.elmPayloadBytes(before);
+          await record('Limpeza ' + module.id + ' - DTCs antes | ' + before.trim());
+
+          var positive = false;
+          for (var i = 0; i + 1 < beforeBytes.length; i++) {
+            if (beforeBytes[i] == 0x59 && beforeBytes[i + 1] == 0x02) {
+              positive = true;
+              break;
+            }
+          }
+          if (!positive) {
+            skipped.add(module.id);
+            await record('Limpeza ' + module.id + ': ignorado; sem resposta positiva 59 02.');
+            continue;
+          }
+          responded.add(module.id);
+          setState(() => moduleProgress =
+              'Enviando limpeza completa para ' + module.id + '...');
+          final clearRaw = await obd.command('14FFFFFF');
+          final clearBytes = v08.elmPayloadBytes(clearRaw);
+          await record('Limpeza ' + module.id + ' - resposta 14 FFFFFF | ' + clearRaw.trim());
+          if (clearBytes.isEmpty || clearBytes[0] != 0x54) {
+            rejected.add(module.id + ' (' + (clearRaw.trim().isEmpty ? 'sem resposta' : clearRaw.trim()) + ')');
+            continue;
+          }
+          accepted.add(module.id);
+
+          final after = await obd.command('1902FF');
+          await record('Limpeza ' + module.id + ' - verificacao | ' + after.trim());
+          final afterBytes = v08.elmPayloadBytes(after);
+          if (afterBytes.length >= 2 &&
+              afterBytes[0] == 0x59 &&
+              afterBytes[1] == 0x02) {
+            verification[module.id] =
+                uds.parseUdsDtcResponse(after, module.id);
+          }
+        } catch (e) {
+          rejected.add(module.id + ' (erro: ' + e.toString() + ')');
+          await record('Limpeza ' + module.id + ': falha: ' + e.toString());
+        } finally {
+          if (configured) {
+            try {
+              await obd.restoreDefaultSession();
+            } catch (e) {
+              await record('Limpeza ' + module.id + ': falha ao restaurar sessao padrao: ' + e.toString());
+            }
+          }
+          try {
+            await obd.restoreCanAddressing();
+          } catch (e) {
+            await record('Limpeza ' + module.id + ': falha ao restaurar enderecamento: ' + e.toString());
+          }
         }
       }
+
       if (!mounted) return;
-      setState(() => status = 'Limpeza dos modulos: ${results.join(' • ')}');
-    } catch (e) { report(e); }
-    finally {
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
-      if (mounted) setState(() => busy = false);
+      setState(() {
+        for (final id in responded) {
+          modulesResponded.add(id);
+        }
+        for (final entry in verification.entries) {
+          moduleDtcs[entry.key] = entry.value;
+        }
+        moduleProgress = '';
+        status = 'Limpeza ' + networkName + ': ' + accepted.length.toString() +
+            ' modulo(s) confirmaram o comando; ' + rejected.length.toString() +
+            ' recusaram/falharam; ' + skipped.length.toString() +
+            ' sem suporte/resposta UDS.';
+      });
+      final reportText = [
+        'Limpeza completa na rede ' + networkName,
+        'Comando 14 FFFFFF confirmado: ' + (accepted.isEmpty ? 'nenhum' : accepted.join(', ')),
+        'Recusaram ou falharam: ' + (rejected.isEmpty ? 'nenhum' : rejected.join('; ')),
+        'Ignorados (sem resposta positiva 59 02): ' + (skipped.isEmpty ? 'nenhum' : skipped.join(', ')),
+        'DTCs que permaneceram na verificacao:',
+        for (final entry in verification.entries)
+          entry.key + ': ' + (entry.value.isEmpty ? 'nenhum DTC listado' : entry.value.map((d) => d.code).join(', ')),
+        'Modulos sem verificacao pos-limpeza: ' + accepted.where((id) => !verification.containsKey(id)).join(', '),
+      ].join('\n');
+      await record(reportText);
+      if (mounted) {
+        showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Resultado da limpeza'),
+            content: SingleChildScrollView(child: Text(reportText)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Fechar'),
+              ),
+            ],
+          ),
+        );
+      }
+    } catch (e) {
+      report(e);
+    } finally {
+      try { await obd.restoreDefaultSession(); } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
+      if (mounted) {
+        setState(() {
+          busy = false;
+          readingModules = false;
+          moduleProgress = '';
+        });
+      }
       resumePolling();
     }
   }
@@ -891,9 +1091,8 @@ class _DashboardState extends State<Dashboard> {
     setState(() { busy = true; didScanResults.clear(); });
     try {
       await pausePolling();
-      await obd.command('AT SH ${module.txId}');
-      await obd.command('AT CRA ${module.rxId}');
-      await obd.command('1003');
+      await obd.configureCanTarget(module.txId, module.rxId);
+      await obd.enterExtendedSession();
       for (var i = 0; i < candidates.length; i++) {
         final did = candidates[i];
         if (mounted) {
@@ -918,10 +1117,8 @@ class _DashboardState extends State<Dashboard> {
       }
     } catch (e) { report(e); }
     finally {
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      try { await obd.restoreDefaultSession(); } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) setState(() { busy = false; didScanProgress = ''; });
       resumePolling();
     }
@@ -943,9 +1140,8 @@ class _DashboardState extends State<Dashboard> {
     setState(() { busy = true; didMonitorResult = 'Monitorando $did...'; });
     try {
       await pausePolling();
-      await obd.command('AT SH ${module.txId}');
-      await obd.command('AT CRA ${module.rxId}');
-      await obd.command('1003');
+      await obd.configureCanTarget(module.txId, module.rxId);
+      await obd.enterExtendedSession();
       final samples = <List<int>>[];
       for (var i = 0; i < 30; i++) {
         final raw = await obd.command('22$did');
@@ -982,10 +1178,8 @@ class _DashboardState extends State<Dashboard> {
       await record(report);
     } catch (e) { report(e); }
     finally {
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      try { await obd.restoreDefaultSession(); } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) setState(() => busy = false);
       resumePolling();
     }
@@ -1008,16 +1202,27 @@ class _DashboardState extends State<Dashboard> {
     setState(() { busy = true; didScanResults.clear(); });
     try {
       await pausePolling();
-      await obd.command('AT SH ${module.txId}');
-      await obd.command('AT CRA ${module.rxId}');
-      await obd.command('1003');
+      await obd.configureCanTarget(module.txId, module.rxId);
+      await obd.enterExtendedSession();
+      var consecutiveNoResponses = 0;
       for (var i = 0; i < 256; i++) {
+        // Mantem a sessao UDS ativa durante uma varredura longa.
+        if (i > 0 && i % 20 == 0) {
+          try { await obd.command('3E00'); } catch (_) {}
+        }
         final did = '$base${i.toRadixString(16).toUpperCase().padLeft(2, '0')}';
         if (mounted && i % 8 == 0) {
           setState(() => didScanProgress =
               'Varredura fina $did (${i + 1}/256)...');
         }
         final raw = await obd.command('22$did');
+        final upperRaw = raw.toUpperCase();
+        if (upperRaw.contains('NO DATA') || upperRaw.contains('STOPPED') ||
+            upperRaw.trim().isEmpty) {
+          consecutiveNoResponses++;
+        } else {
+          consecutiveNoResponses = 0;
+        }
         final bytes = v08.elmPayloadBytes(raw);
         if (bytes.length >= 3 && bytes[0] == 0x62) {
           await record('Varredura fina ${module.id} $did | bruto: ${raw.trim()}');
@@ -1026,17 +1231,22 @@ class _DashboardState extends State<Dashboard> {
               .join(' ');
           if (mounted) setState(() => didScanResults.add('$did: $hex'));
         }
+        if (consecutiveNoResponses >= 12) {
+          if (mounted) {
+            setState(() => status =
+                'Varredura interrompida: 12 consultas sem resposta do modulo ${module.id}.');
+          }
+          break;
+        }
       }
-      if (mounted) {
+      if (mounted && consecutiveNoResponses < 12) {
         setState(() => status =
             'Varredura fina ${module.id} ${base}xx: ${didScanResults.length} DIDs responderam');
       }
     } catch (e) { report(e); }
     finally {
-      try {
-        await obd.command('AT AR');
-        await obd.command('AT SH 7DF');
-      } catch (_) {}
+      try { await obd.restoreDefaultSession(); } catch (_) {}
+      try { await obd.restoreCanAddressing(); } catch (_) {}
       if (mounted) setState(() { busy = false; didScanProgress = ''; });
       resumePolling();
     }
@@ -2268,10 +2478,9 @@ class _DashboardState extends State<Dashboard> {
         label: const Text('Ler falhas dos módulos')),
       const SizedBox(height: 8),
       OutlinedButton.icon(
-        onPressed: connected && !busy && !polling && !discovering
-            ? clearModuleDtcs : null,
-        icon: const Icon(Icons.delete_outline),
-        label: const Text('Apagar falhas dos modulos da rede selecionada')),
+        onPressed: null,
+        icon: const Icon(Icons.lock_outline),
+        label: const Text('Limpeza UDS desativada ate validacao de seguranca')),
       const SizedBox(height: 8),
       OutlinedButton.icon(
         onPressed: connected && !busy && !polling && !discovering

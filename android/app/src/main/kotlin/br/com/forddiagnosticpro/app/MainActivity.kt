@@ -97,7 +97,7 @@ class MainActivity : FlutterActivity() {
                         // (AT SH/CRA), OBD generico (01/02/03/04/07/0A/09) e
                         // UDS somente leitura (19 = ler DTCs do modulo,
                         // 22 = ler dado por identificador). Sem escrita UDS.
-                        require(Regex("^(AT[A-Z0-9]*|AT SH [0-9A-F]{3}|AT CRA [0-9A-F]{3}|01[0-9A-F]{2}|02[0-9A-F]{4}|0[347A]|0902|1902[0-9A-F]{2}|22[0-9A-F]{4}|1003|14FFFFFF)$").matches(command)) { "Comando não permitido" }
+                        require(Regex("^(AT[A-Z0-9]*|AT SH [0-9A-F]{3}|AT CRA [0-9A-F]{3}|AT AR|01[0-9A-F]{2}|02[0-9A-F]{4}|0[347A]|0902|1902[0-9A-F]{2}|22[0-9A-F]{4}|14FFFFFF|1001|1003|3E00)$").matches(command)) { "Comando não permitido" }
                         send(command)
                     }
                     else -> error("Método desconhecido: $method")

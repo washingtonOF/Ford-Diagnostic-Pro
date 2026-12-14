@@ -55,6 +55,14 @@ void main() {
     expect(decodeVin('NO DATA'), isNull);
     expect(decodeVin('49 02 01 00 00'), isNull);
   });
+  test('ISO-TP indexado truncado ou com lacuna e rejeitado', () {
+    expect(elmPayloadBytes('014\r\n0: 49 02 01 39 42 46\r\n1: 5A 44'), isEmpty);
+    expect(elmPayloadBytes('014\r\n0: 49 02 01 39 42 46\r\n2: 31 32 33'), isEmpty);
+  });
+  test('ISO-TP indexado completo preserva o comprimento declarado', () {
+    const raw = '004\r\n0: 41 0C 1A F8\r\n>';
+    expect(elmPayloadBytes(raw), [0x41, 0x0C, 0x1A, 0xF8]);
+  });
   test('Prontidao: MIL acesa, 2 DTCs, monitores', () {
     // A=0x82 (MIL + 2 DTCs), C=0xFF suportados, D=0x01 (1 incompleto).
     final info = parseReadiness('41 01 82 07 FF 01')!;
@@ -69,14 +77,27 @@ void main() {
     expect(dtcs.length, 1);
     expect(dtcs.first.code, 'P2872');
     expect(dtcs.first.moduleId, 'TCM');
-    expect(dtcs.first.activeNow, isTrue);
+    expect(dtcs.first.testFailed, isTrue);
+    expect(dtcs.first.failedThisCycle, isFalse);
     expect(dtcs.first.confirmed, isTrue);
+  });
+  test('UDS status distingue falha no ciclo atual', () {
+    final dtcs = parseUdsDtcResponse('59 02 FF 28 72 00 0B', 'TCM');
+    expect(dtcs.single.testFailed, isTrue);
+    expect(dtcs.single.failedThisCycle, isTrue);
+    expect(dtcs.single.confirmed, isTrue);
+    expect(dtcs.single.statusLabel, 'Falha neste ciclo e confirmada');
   });
   test('UDS sem DTC e sem resposta', () {
     expect(parseUdsDtcResponse('59 02 FF', 'PCM'), isEmpty);
     expect(parseUdsDtcResponse('NO DATA', 'ABS'), isEmpty);
     expect(udsModuleResponded('NO DATA'), isFalse);
     expect(udsModuleResponded('59 02 FF'), isTrue);
+    expect(udsModuleResponded('7F 19 11'), isTrue);
+    expect(udsModuleResponded('7F 22 11'), isFalse);
+    expect(udsModuleResponded('00 59 02 FF'), isFalse);
+    final tail = parseUdsDtcResponse('59 02 FF 28 72 00', 'TCM');
+    expect(tail.single.code, 'P2872');
   });
   test('Marcha estimada DPS6', () {
     expect(estimateGear(3000, 116), 6);

@@ -40,17 +40,23 @@ class ModuleDtc {
   const ModuleDtc(this.moduleId, this.code, this.failureType,
       this.statusByte, this.description);
 
-  /// Bit 0 do byte de status UDS: falha presente no momento do teste.
-  bool get activeNow => (statusByte & 0x01) != 0;
+  /// Bit 0 (testFailed): o ultimo teste relevante detectou falha.
+  /// Nao significa, isoladamente, que a falha esteja ativa neste instante.
+  bool get testFailed => (statusByte & 0x01) != 0;
 
-  /// Bit 3: falha confirmada.
+  /// Bit 1 (testFailedThisOperationCycle): falha detectada neste ciclo.
+  bool get failedThisCycle => (statusByte & 0x02) != 0;
+
+  /// Bit 3 (confirmedDTC): DTC confirmado pelo modulo.
   bool get confirmed => (statusByte & 0x08) != 0;
 
   String get statusLabel {
-    if (activeNow && confirmed) return 'Ativa e confirmada';
-    if (activeNow) return 'Ativa';
+    if (failedThisCycle && confirmed) return 'Falha neste ciclo e confirmada';
+    if (failedThisCycle) return 'Falha neste ciclo';
+    if (testFailed && confirmed) return 'Falha detectada e confirmada';
+    if (testFailed) return 'Falha detectada no ultimo teste';
     if (confirmed) return 'Confirmada (historico)';
-    return 'Historico';
+    return 'Historico / sem bits de falha ativos';
   }
 }
 
@@ -58,29 +64,41 @@ class ModuleDtc {
 /// Somente leitura: nenhum comando de limpeza e enviado por aqui.
 List<ModuleDtc> parseUdsDtcResponse(String raw, String moduleId) {
   final bytes = elmPayloadBytes(raw);
+  // A resposta pode vir com um byte de ruido antes do 59 02 (observado
+  // no Fiesta do usuario: ex. 77 59 02 FF 05 8A 00).
   var start = -1;
   for (var i = 0; i + 1 < bytes.length; i++) {
-    if (bytes[i] == 0x59 && bytes[i + 1] == 0x02) {
-      start = i;
+    if (bytes[i] == 0x59 && bytes[i + 1] == 0x02) { start = i; break; }
+  }
+  if (start < 0 || bytes.length < start + 3) return [];
+  // Registros UDS: DTC(3 bytes) + status(1). No Fiesta real, PCM/TCM
+  // respondem o ultimo registro com 3 bytes (codigo 2 + status), sem o
+  // failure type; aceitar essa cauda final de 3 bytes.
+  final recordsStart = start + 3;
+  final result = <ModuleDtc>[];
+  var i = recordsStart;
+  while (i + 2 < bytes.length) {
+    final remaining = bytes.length - i;
+    final word = bytes[i] * 256 + bytes[i + 1];
+    if (remaining == 3) {
+      if (word != 0) {
+        final prefix = 'PCBU'[(word >> 14) & 3];
+        final digit = (word >> 12) & 3;
+        final suffix = (word & 0x0FFF).toRadixString(16).toUpperCase().padLeft(3, '0');
+        final code = '$prefix$digit$suffix';
+        result.add(ModuleDtc(moduleId, code, 0, bytes[i + 2], descriptionForDtc(code)));
+      }
       break;
     }
-  }
-  if (start < 0 || start + 2 >= bytes.length) return [];
-  final result = <ModuleDtc>[];
-  // Apos 59 02 vem a mascara de disponibilidade de status (1 byte).
-  for (var i = start + 3; i + 2 < bytes.length; i += 4) {
-    final word = bytes[i] * 256 + bytes[i + 1];
-    if (word == 0) continue;
-    final prefix = 'PCBU'[(word >> 14) & 3];
-    final digit = (word >> 12) & 3;
-    final suffix =
-        (word & 0x0FFF).toRadixString(16).toUpperCase().padLeft(3, '0');
-    final code = '$prefix$digit$suffix';
-    // Registro completo: codigo(2) + subtipo(1) + status(1). Alguns
-    // modulos Ford respondem so codigo(2) + status(1) no ultimo registro.
-    final hasSubtype = i + 3 < bytes.length;
-    result.add(ModuleDtc(moduleId, code, hasSubtype ? bytes[i + 2] : 0,
-        hasSubtype ? bytes[i + 3] : bytes[i + 2], descriptionForDtc(code)));
+    if (remaining < 4) break;
+    if (word != 0) {
+      final prefix = 'PCBU'[(word >> 14) & 3];
+      final digit = (word >> 12) & 3;
+      final suffix = (word & 0x0FFF).toRadixString(16).toUpperCase().padLeft(3, '0');
+      final code = '$prefix$digit$suffix';
+      result.add(ModuleDtc(moduleId, code, bytes[i + 2], bytes[i + 3], descriptionForDtc(code)));
+    }
+    i += 4;
   }
   return result;
 }
@@ -88,5 +106,6 @@ List<ModuleDtc> parseUdsDtcResponse(String raw, String moduleId) {
 /// A resposta indica modulo presente (59) ou recusa UDS (7F)?
 bool udsModuleResponded(String raw) {
   final bytes = elmPayloadBytes(raw);
-  return bytes.contains(0x59) || bytes.contains(0x7F);
+  return (bytes.length >= 2 && bytes[0] == 0x59 && bytes[1] == 0x02) ||
+      (bytes.length >= 3 && bytes[0] == 0x7F && bytes[1] == 0x19);
 }

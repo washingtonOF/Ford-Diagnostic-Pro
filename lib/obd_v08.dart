@@ -185,11 +185,17 @@ List<int> elmPayloadBytes(String raw) {
   }
   if (indexed.isNotEmpty) {
     final keys = indexed.keys.toList()..sort();
-    final bytes = <int>[for (final k in keys) ...indexed[k]!];
-    if (totalLength != null && totalLength <= bytes.length) {
-      return bytes.sublist(0, totalLength);
+    // Uma sequência com lacunas não pode ser tratada como payload completo.
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i] != i || indexed[keys[i]]!.isEmpty) return [];
     }
-    return bytes;
+    final bytes = <int>[for (final k in keys) ...indexed[k]!];
+    // O comprimento anunciado pelo ELM327 é necessário para detectar
+    // respostas truncadas; nunca entregar fragmentos como se fossem completos.
+    if (totalLength == null || totalLength <= 0 || totalLength > bytes.length) {
+      return [];
+    }
+    return bytes.sublist(0, totalLength);
   }
   // Quadro unico ou resposta simples: primeira linha valida.
   for (final line in lines) {
