@@ -112,25 +112,35 @@ class MainActivity : FlutterActivity() {
 
     private fun send(command: String): String {
         val s = socket ?: error("ELM327 desconectado")
-        val input = s.inputStream
-        val output = s.outputStream
-        while (input.available() > 0) input.read()
-        output.write("$command\r".toByteArray(Charsets.US_ASCII))
-        output.flush()
-        val sb = StringBuilder()
-        val deadline = System.currentTimeMillis() + 6500
-        while (System.currentTimeMillis() < deadline) {
-            if (input.available() > 0) {
-                val c = input.read()
-                if (c < 0) error("Conexão encerrada")
-                if (c.toChar() == '>') return sb.toString()
-                sb.append(c.toChar())
-                if (sb.length > 8192) error("Resposta muito longa")
-            } else Thread.sleep(20)
+        try {
+            val input = s.inputStream
+            val output = s.outputStream
+            while (input.available() > 0) input.read()
+            output.write("$command\r".toByteArray(Charsets.US_ASCII))
+            output.flush()
+            val sb = StringBuilder()
+            val deadline = System.currentTimeMillis() + 6500
+            while (System.currentTimeMillis() < deadline) {
+                if (input.available() > 0) {
+                    val c = input.read()
+                    if (c < 0) throw IOException("Conexão encerrada")
+                    if (c.toChar() == '>') return sb.toString()
+                    sb.append(c.toChar())
+                    if (sb.length > 8192) throw IOException("Resposta muito longa")
+                } else Thread.sleep(20)
+            }
+            throw IOException("Tempo esgotado aguardando ELM327: $command")
+        } catch (e: Exception) {
+            // Uma falha depois do inicio da leitura pode deixar bytes atrasados
+            // no buffer. Invalida a sessao para impedir que contaminem o proximo
+            // comando; o usuario precisara reconectar o adaptador.
+            try { s.close() } catch (_: Exception) {}
+            if (socket === s) socket = null
+            runOnUiThread { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            if (e is InterruptedException) Thread.currentThread().interrupt()
+            throw e
         }
-        error("Tempo esgotado aguardando ELM327: $command")
     }
-
     override fun onDestroy() {
         try { socket?.close() } catch (_: Exception) {}
         executor.shutdownNow()
