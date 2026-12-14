@@ -95,9 +95,21 @@ void main() {
     expect(udsModuleResponded('59 02 FF'), isTrue);
     expect(udsModuleResponded('7F 19 11'), isTrue);
     expect(udsModuleResponded('7F 22 11'), isFalse);
-    expect(udsModuleResponded('00 59 02 FF'), isFalse);
-    final tail = parseUdsDtcResponse('59 02 FF 28 72 00', 'TCM');
-    expect(tail.single.code, 'P2872');
+    expect(udsModuleResponded('00 59 02 FF'), isTrue);
+    expect(udsModuleResponded('77 7F 19 11'), isTrue);
+  });
+  test('UDS aceita somente registros completos DTC de quatro bytes', () {
+    final dtcs = parseUdsDtcResponse('59 02 FF 28 72 00 09 08 05 00 01', 'TCM');
+    expect(dtcs.map((d) => d.code), ['P2872', 'P0805']);
+    expect(dtcs.map((d) => d.statusByte), [0x09, 0x01]);
+  });
+  test('UDS rejeita cauda truncada sem publicar DTC parcial', () {
+    expect(parseUdsDtcResponse('59 02 FF 28 72 00', 'TCM'), isEmpty);
+    expect(parseUdsDtcResponse('59 02 FF 28 72 00 09 08 05', 'TCM'), isEmpty);
+  });
+  test('UDS ignora bytes anteriores a assinatura positiva', () {
+    final dtcs = parseUdsDtcResponse('77 59 02 FF 28 72 00 09', 'TCM');
+    expect(dtcs.single.code, 'P2872');
   });
   test('Marcha estimada DPS6', () {
     expect(estimateGear(3000, 116), 6);
