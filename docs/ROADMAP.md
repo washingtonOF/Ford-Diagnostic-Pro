@@ -20,8 +20,11 @@ Construir um **Especialista Ford**, começando pelo New Fiesta 1.6 Sigma PowerSh
 
 - Consolidar identificação de rede HS-CAN/MS-CAN e módulos efetivamente responsivos.
 - Validar endereços CAN e consultas UDS no New Fiesta específico.
-- Priorizar o TCM DPS6: DTCs, status, dados identificados por DIDs comprovados e temperatura somente quando confirmada.
+- Priorizar o TCM DPS6: DTCs, status e dados ao vivo com identificadores e fórmulas comprovados.
+- Não procurar nem exibir temperatura interna da DPS6 como PID/DID: a documentação Ford consultada informa que a transmissão não possui sensor próprio de temperatura.
+- Investigar dados equivalentes aos parâmetros IDS documentados (ex.: RPM TCM, velocidades dos eixos, estado dos motores das embreagens e marcha comandada), sem presumir que seus nomes correspondam a DIDs UDS.
 - Registrar capturas brutas e condições de teste para cada parâmetro validado.
+- Referência e limitações documentadas em [REFERENCIAS_DPS6.md](REFERENCIAS_DPS6.md).
 
 ## Fase 2 — Painel e telemetria
 
