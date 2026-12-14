@@ -970,7 +970,6 @@ class _DashboardState extends State<Dashboard> {
           configured = true;
           await obd.enterExtendedSession();
           final before = await obd.command('1902FF');
-          final beforeBytes = v08.elmPayloadBytes(before);
           await record('Limpeza ' + module.id + ' - DTCs antes | ' + before.trim());
 
           final positive = uds.udsIsValidDtcResponse(before);
