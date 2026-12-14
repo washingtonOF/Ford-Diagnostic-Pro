@@ -526,7 +526,7 @@ class _DashboardState extends State<Dashboard> {
     try {
       final raw = await obd.command('0902');
       // VIN pode chegar fragmentado em quadros ISO-TP: remontar e decodificar.
-      vin = v08.decodeVin(raw) ?? raw.trim();
+      vin = v08.decodeVin(raw) ?? 'VIN indisponível (resposta inválida ou incompleta)';
       await record('Identificação veículo (VIN modo 09): $vin');
     } catch (e) { report(e); }
     finally { if (mounted) setState(() => busy = false); }
