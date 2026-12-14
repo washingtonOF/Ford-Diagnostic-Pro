@@ -36,7 +36,7 @@ A varredura podia continuar mesmo apos sequencias longas de ausencia de resposta
 ### 4. Restauracao do filtro de recepcao ELM327
 As rotinas de consulta por modulo executam `AT CRA` para filtrar a resposta do modulo selecionado e depois chamam `AT AR` para voltar a recepcao adaptativa. O comando `AT AR` nao estava na allowlist nativa, portanto a restauracao era recusada silenciosamente.
 
-**Correcao aplicada nesta branch:** `AT AR` foi liberado como comando exato na allowlist. Nenhum comando UDS de escrita foi liberado.
+**Correção aplicada nesta branch:** `AT AR` foi liberado como comando exato. A allowlist nativa foi posteriormente restringida aos comandos AT realmente usados pelo app. O único serviço UDS de escrita permitido é `14FFFFFF`, necessário ao botão de limpeza forçada e protegido pelo fluxo explícito de confirmação, verificação de velocidade/RPM, consulta prévia `19 02`, aceitação apenas de resposta `54` e verificação posterior. Nenhum outro serviço UDS de escrita foi liberado.
 
 ### 5. Respostas ISO-TP indexadas incompletas
 O parser aceitava sequencias indexadas com lacunas ou comprimento anunciado maior que os bytes recebidos, devolvendo fragmentos como se fossem uma resposta completa.
