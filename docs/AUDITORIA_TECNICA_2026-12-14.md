@@ -43,6 +43,12 @@ O parser aceitava sequencias indexadas com lacunas ou comprimento anunciado maio
 
 **Correcao aplicada nesta branch:** exige indices contiguos iniciando em zero e comprimento total valido; respostas truncadas ou com lacunas agora retornam lista vazia. Foram acrescentados testes para os dois casos e para uma resposta indexada completa. A tela de VIN tambem deixou de exibir a resposta ELM bruta como se fosse o VIN quando a decodificacao falha.
 
+
+### 6. Interpretação do status byte dos DTCs UDS
+O status byte UDS possui bits distintos para falha detectada no último teste (bit 0), falha detectada no ciclo de operação atual (bit 1) e DTC confirmado (bit 3). Tratar o bit 0 isoladamente como "ativa agora" era impreciso.
+
+**Correção aplicada nesta branch:** a tela passa a distinguir falha detectada no último teste, falha neste ciclo e confirmação. A leitura de registros exige o formato completo DTC(3 bytes) + status(1 byte), rejeitando registros truncados. A detecção de resposta do módulo agora reconhece apenas resposta positiva `59 02` ou negativa referente ao serviço `19` (`7F 19 NRC`), sem aceitar qualquer byte `7F` em outra posição.
+
 ## Tamanho do APK
 O tamanho elevado e explicado em parte pelo pacote debug e pela inclusao simultanea de tres arquiteturas. O arquivo `kernel_blob.bin` e as bibliotecas nativas representam a maior parte do tamanho descompactado. A proxima avaliacao deve comparar build release e APKs separados por ABI, sem gerar distribuicao ate os testes passarem.
 
